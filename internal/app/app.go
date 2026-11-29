@@ -1,0 +1,90 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"order-service/internal/config"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
+
+	transportgrpc "order-service/internal/transport/grpc"
+)
+
+type App struct {
+	cfg          *config.Config
+	logger       *slog.Logger
+	dbPool       *pgxpool.Pool
+	grpcServer   *transportgrpc.Server
+	healthServer *http.Server
+}
+
+func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool) *App {
+
+	grpcServer := transportgrpc.New(cfg.GRPCAddress, logger, transportgrpc.Services{})
+
+	// Setup basic HTTP health check server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	})
+
+	healthServer := &http.Server{
+		Addr:    cfg.HealthAddress,
+		Handler: mux,
+	}
+
+	return &App{
+		cfg:          cfg,
+		logger:       logger,
+		dbPool:       dbPool,
+		grpcServer:   grpcServer,
+		healthServer: healthServer,
+	}
+}
+
+func (a *App) Start(ctx context.Context) error {
+	// Start gRPC listener
+	grpcLis, err := a.grpcServer.Listen()
+	if err != nil {
+		return err
+	}
+
+	go func() {
+		if err := a.grpcServer.Serve(grpcLis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			a.logger.Error("gRPC server stopped with error", "error", err)
+		}
+	}()
+	a.grpcServer.SetReady(true)
+
+	// Start Health Check server
+	go func() {
+		a.logger.Info("Starting health check server", "addr", a.cfg.HealthAddress)
+		if err := a.healthServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			a.logger.Error("Health server stopped with error", "error", err)
+		}
+	}()
+
+	return nil
+}
+
+func (a *App) Stop(ctx context.Context) {
+	a.logger.Info("Shutting down application servers...")
+
+	// Graceful stop for gRPC
+	a.grpcServer.SetReady(false)
+	a.grpcServer.Stop()
+
+	// Shutdown health check server
+	if err := a.healthServer.Shutdown(ctx); err != nil {
+		a.logger.Error("Error shutting down health server", "error", err)
+	}
+
+	// Close Postgres pool
+	a.dbPool.Close()
+
+	a.logger.Info("Application shutdown complete")
+}
