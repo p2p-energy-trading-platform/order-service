@@ -3,15 +3,24 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
-	"order-service/internal/config"
-	orderkafka "order-service/internal/messaging/kafka"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	authv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/auth/v1"
+	iotv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/iot/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
+	"order-service/internal/config"
+	orderkafka "order-service/internal/messaging/kafka"
+	"order-service/internal/provider/auth"
+	"order-service/internal/provider/iot"
+	"order-service/internal/service"
+	"order-service/internal/store/postgres"
 	transportgrpc "order-service/internal/transport/grpc"
+	grpcservices "order-service/internal/transport/grpc/services"
 )
 
 type App struct {
@@ -21,11 +30,28 @@ type App struct {
 	kafkaClients *orderkafka.Clients
 	grpcServer   *transportgrpc.Server
 	healthServer *http.Server
+	authConn     *grpc.ClientConn
+	iotConn      *grpc.ClientConn
 }
 
-func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaClients *orderkafka.Clients) *App {
-
-	grpcServer := transportgrpc.New(cfg.GRPCAddress, logger, transportgrpc.Services{})
+func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaClients *orderkafka.Clients) (*App, error) {
+	authConn, err := grpc.NewClient(cfg.AuthGRPCTarget, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, fmt.Errorf("initialize Auth client: %w", err)
+	}
+	iotConn, err := grpc.NewClient(cfg.IoTGRPCTarget, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		_ = authConn.Close()
+		return nil, fmt.Errorf("initialize IoT client: %w", err)
+	}
+	createOrder := service.NewCreateOrderUseCase(
+		auth.New(authv1.NewAuthServiceClient(authConn)),
+		iot.New(iotv1.NewIotServiceClient(iotConn)),
+		postgres.NewOrderRepository(dbPool, orderkafka.AcceptedEventEncoder{}, cfg.Kafka.OrderAcceptedTopic),
+	)
+	grpcServer := transportgrpc.New(cfg.GRPCAddress, logger, transportgrpc.Services{
+		Order: grpcservices.NewOrderHandler(createOrder),
+	})
 
 	// Setup basic HTTP health check server
 	mux := http.NewServeMux()
@@ -46,7 +72,9 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 		kafkaClients: kafkaClients,
 		grpcServer:   grpcServer,
 		healthServer: healthServer,
-	}
+		authConn:     authConn,
+		iotConn:      iotConn,
+	}, nil
 }
 
 func (a *App) Start(ctx context.Context) error {
@@ -80,6 +108,9 @@ func (a *App) Stop(ctx context.Context) {
 	// Graceful stop for gRPC
 	a.grpcServer.SetReady(false)
 	a.grpcServer.Stop()
+	if err := errors.Join(a.authConn.Close(), a.iotConn.Close()); err != nil {
+		a.logger.Error("Error closing upstream gRPC clients", "error", err)
+	}
 
 	// Shutdown health check server
 	if err := a.healthServer.Shutdown(ctx); err != nil {
