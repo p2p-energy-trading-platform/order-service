@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	authv1 "github.com/p2p-energy-trading-platform/go-sdk/gen/gridx/auth/v1"
+	authv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/auth/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
