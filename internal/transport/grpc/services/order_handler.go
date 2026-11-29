@@ -19,20 +19,29 @@ type OrderCreator interface {
 type OrderHandler struct {
 	orderv1.UnimplementedOrderServiceServer
 	creator OrderCreator
+	queries *service.OrderQueries
 }
 
-func NewOrderHandler(creator OrderCreator) *OrderHandler {
-	return &OrderHandler{creator: creator}
+func NewOrderHandler(creator OrderCreator, queries *service.OrderQueries) *OrderHandler {
+	return &OrderHandler{creator: creator, queries: queries}
 }
 
-func (h *OrderHandler) CreateOrder(ctx context.Context, request *orderv1.CreateOrderRequest) (*orderv1.CreateOrderResponse, error) {
+func callerID(ctx context.Context) (string, error) {
 	identities := metadata.ValueFromIncomingContext(ctx, "x-gridx-user-id")
 	if len(identities) != 1 {
-		return nil, toStatus(domain.ErrUnauthenticated)
+		return "", domain.ErrUnauthenticated
 	}
 	userID, err := uuid.Parse(identities[0])
 	if err != nil || userID == uuid.Nil || len(identities[0]) != 36 {
-		return nil, toStatus(domain.ErrUnauthenticated)
+		return "", domain.ErrUnauthenticated
+	}
+	return userID.String(), nil
+}
+
+func (h *OrderHandler) CreateOrder(ctx context.Context, request *orderv1.CreateOrderRequest) (*orderv1.CreateOrderResponse, error) {
+	userID, err := callerID(ctx)
+	if err != nil {
+		return nil, toStatus(err)
 	}
 
 	start, end := request.GetDeliverySlotStart(), request.GetDeliverySlotEnd()
@@ -61,11 +70,43 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, request *orderv1.CreateO
 		input.OrderType = domain.OrderTypeMarket
 	}
 
-	result, err := h.creator.Create(ctx, userID.String(), input)
+	result, err := h.creator.Create(ctx, userID, input)
 	if err != nil {
 		return nil, toStatus(err)
 	}
 	return &orderv1.CreateOrderResponse{Order: orderResponse(result.Order), Replayed: result.Replayed}, nil
+}
+
+func (h *OrderHandler) GetOrder(ctx context.Context, request *orderv1.GetOrderRequest) (*orderv1.GetOrderResponse, error) {
+	user, err := callerID(ctx)
+	if err != nil {
+		return nil, toStatus(err)
+	}
+	id, err := uuid.Parse(request.GetOrderId())
+	if err != nil || id == uuid.Nil || len(request.GetOrderId()) != 36 {
+		return nil, toStatus(domain.NewValidationError("order_id", "must be a UUID"))
+	}
+	order, err := h.queries.Get(ctx, user, id)
+	if err != nil {
+		return nil, toStatus(err)
+	}
+	return &orderv1.GetOrderResponse{Order: orderResponse(order)}, nil
+}
+
+func (h *OrderHandler) ListOrders(ctx context.Context, request *orderv1.ListOrdersRequest) (*orderv1.ListOrdersResponse, error) {
+	user, err := callerID(ctx)
+	if err != nil {
+		return nil, toStatus(err)
+	}
+	orders, token, err := h.queries.List(ctx, user, request.GetPageSize(), request.GetPageToken())
+	if err != nil {
+		return nil, toStatus(err)
+	}
+	response := &orderv1.ListOrdersResponse{NextPageToken: token, Orders: make([]*orderv1.Order, 0, len(orders))}
+	for _, order := range orders {
+		response.Orders = append(response.Orders, orderResponse(order))
+	}
+	return response, nil
 }
 
 func orderResponse(order domain.Order) *orderv1.Order {

@@ -32,6 +32,9 @@ type App struct {
 	healthServer *http.Server
 	authConn     *grpc.ClientConn
 	iotConn      *grpc.ClientConn
+	orders       *postgres.OrderRepository
+	stopLedger   context.CancelFunc
+	ledgerDone   chan struct{}
 }
 
 func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaClients *orderkafka.Clients) (*App, error) {
@@ -44,13 +47,14 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 		_ = authConn.Close()
 		return nil, fmt.Errorf("initialize IoT client: %w", err)
 	}
+	orders := postgres.NewOrderRepository(dbPool, orderkafka.AcceptedEventEncoder{}, cfg.Kafka.OrderAcceptedTopic)
 	createOrder := service.NewCreateOrderUseCase(
 		auth.New(authv1.NewAuthServiceClient(authConn)),
 		iot.New(iotv1.NewIotServiceClient(iotConn)),
-		postgres.NewOrderRepository(dbPool, orderkafka.AcceptedEventEncoder{}, cfg.Kafka.OrderAcceptedTopic),
+		orders,
 	)
 	grpcServer := transportgrpc.New(cfg.GRPCAddress, logger, transportgrpc.Services{
-		Order: grpcservices.NewOrderHandler(createOrder),
+		Order: grpcservices.NewOrderHandler(createOrder, service.NewOrderQueries(orders)),
 	})
 
 	// Setup basic HTTP health check server
@@ -74,6 +78,7 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 		healthServer: healthServer,
 		authConn:     authConn,
 		iotConn:      iotConn,
+		orders:       orders,
 	}, nil
 }
 
@@ -91,6 +96,14 @@ func (a *App) Start(ctx context.Context) error {
 	}()
 	a.grpcServer.SetReady(true)
 
+	ledgerCtx, cancel := context.WithCancel(context.Background())
+	a.stopLedger = cancel
+	a.ledgerDone = make(chan struct{})
+	go func() {
+		defer close(a.ledgerDone)
+		monitorLedger(ledgerCtx, a.logger, a.orders)
+	}()
+
 	// Start Health Check server
 	go func() {
 		a.logger.Info("Starting health check server", "addr", a.cfg.HealthAddress)
@@ -104,6 +117,9 @@ func (a *App) Start(ctx context.Context) error {
 
 func (a *App) Stop(ctx context.Context) {
 	a.logger.Info("Shutting down application servers...")
+	if a.stopLedger != nil {
+		a.stopLedger()
+	}
 
 	// Graceful stop for gRPC
 	a.grpcServer.SetReady(false)
@@ -120,6 +136,13 @@ func (a *App) Stop(ctx context.Context) {
 	// Kafka clients close before PostgreSQL
 	if err := a.kafkaClients.Close(ctx); err != nil {
 		a.logger.Error("Error shutting down Kafka clients", "error", err)
+	}
+
+	if a.ledgerDone != nil {
+		select {
+		case <-a.ledgerDone:
+		case <-ctx.Done():
+		}
 	}
 
 	// Close Postgres pool

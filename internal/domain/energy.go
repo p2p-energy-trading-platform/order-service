@@ -25,7 +25,7 @@ func SlotCapacityWH(ratedSolarKW float64) (int64, error) {
 		return 0, ErrEnergyInsufficient
 	}
 	capacity := ratedSolarKW * 1000 * 0.5
-	if capacity > math.MaxInt64 {
+	if capacity >= float64(math.MaxInt64) {
 		return 0, ErrEnergyInsufficient
 	}
 	return int64(math.Floor(capacity)), nil

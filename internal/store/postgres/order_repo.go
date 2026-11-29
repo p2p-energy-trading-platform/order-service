@@ -150,7 +150,7 @@ func allocateEnergy(ctx context.Context, tx pgx.Tx, order domain.Order, capacity
 		UPDATE order_management_data.energy_slot_capacity
 		SET allocated_wh = allocated_wh + $3, capacity_wh = $4, updated_at = NOW()
 		WHERE meter_id = $1 AND delivery_slot_start = $2
-		AND allocated_wh + $3 <= $4`,
+		AND allocated_wh <= $4 - $3`,
 		order.MeterID, order.DeliverySlotStart, order.QuantityWH, capacityWH,
 	)
 	if err != nil {
