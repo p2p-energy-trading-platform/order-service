@@ -39,7 +39,6 @@ const (
 	ReasonEnergyInsufficient       ReasonCode = "ENERGY_INSUFFICIENT"
 	ReasonIoTUnavailable           ReasonCode = "IOT_UNAVAILABLE"
 	ReasonAuthUnavailable          ReasonCode = "AUTH_UNAVAILABLE"
-	ReasonOrderCreationDisabled    ReasonCode = "ORDER_CREATION_DISABLED"
 	ReasonInternalError            ReasonCode = "INTERNAL_ERROR"
 )
 
@@ -115,7 +114,6 @@ var (
 	ErrEnergyInsufficient       = errors.New("domain: insufficient available energy")
 	ErrIoTUnavailable           = errors.New("domain: iot service unavailable")
 	ErrAuthUnavailable          = errors.New("domain: auth service unavailable")
-	ErrOrderCreationDisabled    = errors.New("domain: order creation disabled")
 	ErrInternal                 = errors.New("domain: internal error")
 )
 

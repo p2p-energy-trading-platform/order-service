@@ -6,6 +6,7 @@ import (
 	"net"
 	"time"
 
+	orderv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/order/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -15,6 +16,7 @@ const gracefulStopTimeout = 5 * time.Second
 
 // Services holds the handlers this server registers next to the health service.
 type Services struct {
+	Order orderv1.OrderServiceServer
 }
 
 type Server struct {
@@ -36,6 +38,9 @@ func New(address string, logger *slog.Logger, services Services) *Server {
 
 	healthServer := health.NewServer()
 	grpc_health_v1.RegisterHealthServer(server, healthServer)
+	if services.Order != nil {
+		orderv1.RegisterOrderServiceServer(server, services.Order)
+	}
 
 	healthServer.SetServingStatus(
 		"",

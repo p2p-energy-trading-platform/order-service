@@ -18,6 +18,8 @@ type Config struct {
 	GRPCAddress    string
 	HealthAddress  string
 	MetricsAddress string
+	AuthGRPCTarget string
+	IoTGRPCTarget  string
 	Kafka          KafkaConfig
 }
 
@@ -56,6 +58,8 @@ func Load() (*Config, error) {
 		GRPCAddress:    getEnv("GRPC_ADDRESS", ":50051"),
 		HealthAddress:  getEnv("HEALTH_ADDRESS", ":8080"),
 		MetricsAddress: getEnv("METRICS_ADDRESS", ":9090"),
+		AuthGRPCTarget: strings.TrimSpace(getEnv("AUTH_SERVICE_GRPC_TARGET", "auth-service:50051")),
+		IoTGRPCTarget:  strings.TrimSpace(getEnv("IOT_SERVICE_GRPC_TARGET", "iot-ingestion-dispatch:50051")),
 		Kafka: KafkaConfig{
 			Brokers:               splitList(getEnv("KAFKA_BROKER", "localhost:9092")),
 			ClientID:              getEnv("KAFKA_CLIENT_ID", "order-service"),

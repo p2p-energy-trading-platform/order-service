@@ -6,6 +6,9 @@ import (
 )
 
 func (c *Config) Validate() error {
+	if strings.TrimSpace(c.AuthGRPCTarget) == "" || strings.TrimSpace(c.IoTGRPCTarget) == "" {
+		return fmt.Errorf("AUTH_SERVICE_GRPC_TARGET and IOT_SERVICE_GRPC_TARGET are required")
+	}
 	if c.ServiceName == "" {
 		return fmt.Errorf("SERVICE_NAME cannot be empty")
 	}

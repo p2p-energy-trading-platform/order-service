@@ -44,7 +44,13 @@ func main() {
 	logger.Info("Initialized Kafka clients", "brokers", cfg.Kafka.Brokers)
 
 	// Instantiate App
-	application := app.New(cfg, logger, dbPool, kafkaClients)
+	application, err := app.New(cfg, logger, dbPool, kafkaClients)
+	if err != nil {
+		logger.Error("Failed to initialize application", "error", err)
+		_ = kafkaClients.Close(ctx)
+		dbPool.Close()
+		os.Exit(1)
+	}
 
 	// Start servers
 	if err := application.Start(ctx); err != nil {

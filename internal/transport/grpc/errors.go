@@ -47,7 +47,6 @@ var domainErrors = []errorMapping{
 
 	{domain.ErrIoTUnavailable, codes.Unavailable, domain.ReasonIoTUnavailable, "iot service unavailable"},
 	{domain.ErrAuthUnavailable, codes.Unavailable, domain.ReasonAuthUnavailable, "auth service unavailable"},
-	{domain.ErrOrderCreationDisabled, codes.Unavailable, domain.ReasonOrderCreationDisabled, "order creation is temporarily disabled"},
 
 	{domain.ErrInternal, codes.Internal, domain.ReasonInternalError, "Internal Server Error"},
 }
