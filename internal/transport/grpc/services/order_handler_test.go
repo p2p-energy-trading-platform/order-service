@@ -34,7 +34,7 @@ func TestCreateOrderMapsGatewayIdentityAndMarketOrder(t *testing.T) {
 			ID: orderID, Side: request.Side, OrderType: request.OrderType,
 			Status: domain.StatusPending, QuantityWH: 1000, RemainingQuantityWH: 1000,
 		}, Replayed: true}, nil
-	}))
+	}), nil)
 	request := &orderv1.CreateOrderRequest{
 		IdempotencyKey: "order-key", Side: orderv1.Side_SIDE_BUY,
 		OrderType: orderv1.OrderType_ORDER_TYPE_MARKET, PricePerKwh: 4500, QuantityWh: 1000,
