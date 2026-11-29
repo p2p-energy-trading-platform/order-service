@@ -109,6 +109,11 @@ type Order struct {
 	UpdatedAt           time.Time
 }
 
+type OrderCursor struct {
+	CreatedAt time.Time
+	ID        uuid.UUID
+}
+
 func ValidateCreateOrder(request CreateOrderRequest, now time.Time) error {
 	if !idempotencyKeyPattern.MatchString(request.IdempotencyKey) {
 		if request.IdempotencyKey == "" {
