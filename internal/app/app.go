@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"order-service/internal/config"
+	orderkafka "order-service/internal/messaging/kafka"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
@@ -17,11 +18,12 @@ type App struct {
 	cfg          *config.Config
 	logger       *slog.Logger
 	dbPool       *pgxpool.Pool
+	kafkaClients *orderkafka.Clients
 	grpcServer   *transportgrpc.Server
 	healthServer *http.Server
 }
 
-func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool) *App {
+func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaClients *orderkafka.Clients) *App {
 
 	grpcServer := transportgrpc.New(cfg.GRPCAddress, logger, transportgrpc.Services{})
 
@@ -41,6 +43,7 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool) *App {
 		cfg:          cfg,
 		logger:       logger,
 		dbPool:       dbPool,
+		kafkaClients: kafkaClients,
 		grpcServer:   grpcServer,
 		healthServer: healthServer,
 	}
@@ -81,6 +84,11 @@ func (a *App) Stop(ctx context.Context) {
 	// Shutdown health check server
 	if err := a.healthServer.Shutdown(ctx); err != nil {
 		a.logger.Error("Error shutting down health server", "error", err)
+	}
+
+	// Kafka clients close before PostgreSQL
+	if err := a.kafkaClients.Close(ctx); err != nil {
+		a.logger.Error("Error shutting down Kafka clients", "error", err)
 	}
 
 	// Close Postgres pool

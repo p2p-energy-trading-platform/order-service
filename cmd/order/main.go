@@ -5,6 +5,7 @@ import (
 	"log"
 	"order-service/internal/app"
 	"order-service/internal/config"
+	orderkafka "order-service/internal/messaging/kafka"
 	"order-service/internal/observability"
 	"order-service/internal/store/postgres"
 	"os"
@@ -34,8 +35,16 @@ func main() {
 	}
 	logger.Info("Successfully connected to PostgreSQL")
 
+	kafkaClients, err := orderkafka.NewClients(cfg.Kafka)
+	if err != nil {
+		logger.Error("Failed to initialize Kafka clients", "error", err)
+		dbPool.Close()
+		os.Exit(1)
+	}
+	logger.Info("Initialized Kafka clients", "brokers", cfg.Kafka.Brokers)
+
 	// Instantiate App
-	application := app.New(cfg, logger, dbPool)
+	application := app.New(cfg, logger, dbPool, kafkaClients)
 
 	// Start servers
 	if err := application.Start(ctx); err != nil {
