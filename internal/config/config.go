@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -16,12 +18,34 @@ type Config struct {
 	GRPCAddress    string
 	HealthAddress  string
 	MetricsAddress string
+	Kafka          KafkaConfig
+}
+
+type KafkaConfig struct {
+	Brokers               []string
+	ClientID              string
+	OrderAcceptedTopic    string
+	CancelRequestedTopic  string
+	OrderStateTopic       string
+	StateConsumerGroup    string
+	RecoveryRequestTopic  string
+	RecoverySnapshotTopic string
+	RecoveryConsumerGroup string
+	TLS                   bool
+	SASLMechanism         string
+	SASLUser              string
+	SASLPassword          string
 }
 
 func Load() (*Config, error) {
 
 	// Load local .env if present
 	_ = godotenv.Load()
+
+	kafkaTLS, err := strconv.ParseBool(getEnv("KAFKA_TLS", "false"))
+	if err != nil {
+		return nil, fmt.Errorf("parse KAFKA_TLS: %w", err)
+	}
 
 	cfg := &Config{
 		ServiceName:    getEnv("SERVICE_NAME", "order-service"),
@@ -32,6 +56,21 @@ func Load() (*Config, error) {
 		GRPCAddress:    getEnv("GRPC_ADDRESS", ":50051"),
 		HealthAddress:  getEnv("HEALTH_ADDRESS", ":8080"),
 		MetricsAddress: getEnv("METRICS_ADDRESS", ":9090"),
+		Kafka: KafkaConfig{
+			Brokers:               splitList(getEnv("KAFKA_BROKER", "localhost:9092")),
+			ClientID:              getEnv("KAFKA_CLIENT_ID", "order-service"),
+			OrderAcceptedTopic:    getEnv("KAFKA_ORDER_ACCEPTED_TOPIC", "order.accepted"),
+			CancelRequestedTopic:  getEnv("KAFKA_CANCEL_REQUESTED_TOPIC", "order.cancel_requested"),
+			OrderStateTopic:       getEnv("KAFKA_ORDER_STATE_TOPIC", "order.state"),
+			StateConsumerGroup:    getEnv("KAFKA_STATE_CONSUMER_GROUP", "order-service-updates"),
+			RecoveryRequestTopic:  getEnv("KAFKA_RECOVERY_REQUEST_TOPIC", "order.recovery.requests"),
+			RecoverySnapshotTopic: getEnv("KAFKA_RECOVERY_SNAPSHOT_TOPIC", "order.recovery.snapshots"),
+			RecoveryConsumerGroup: getEnv("KAFKA_RECOVERY_CONSUMER_GROUP", "order-service-recovery"),
+			TLS:                   kafkaTLS,
+			SASLMechanism:         strings.ToUpper(strings.TrimSpace(os.Getenv("KAFKA_SASL_MECHANISM"))),
+			SASLUser:              os.Getenv("KAFKA_SASL_USER"),
+			SASLPassword:          os.Getenv("KAFKA_SASL_PASSWORD"),
+		},
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -39,6 +78,16 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func splitList(value string) []string {
+	var values []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			values = append(values, item)
+		}
+	}
+	return values
 }
 
 func getEnv(key, fallback string) string {

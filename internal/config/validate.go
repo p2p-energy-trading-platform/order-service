@@ -42,5 +42,52 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("HEALTH_ADDRESS is required")
 	}
 
+	if len(c.Kafka.Brokers) == 0 {
+		return fmt.Errorf("KAFKA_BROKER must contain at least one broker")
+	}
+
+	kafkaValues := map[string]string{
+		"KAFKA_CLIENT_ID":               c.Kafka.ClientID,
+		"KAFKA_ORDER_ACCEPTED_TOPIC":    c.Kafka.OrderAcceptedTopic,
+		"KAFKA_CANCEL_REQUESTED_TOPIC":  c.Kafka.CancelRequestedTopic,
+		"KAFKA_ORDER_STATE_TOPIC":       c.Kafka.OrderStateTopic,
+		"KAFKA_STATE_CONSUMER_GROUP":    c.Kafka.StateConsumerGroup,
+		"KAFKA_RECOVERY_REQUEST_TOPIC":  c.Kafka.RecoveryRequestTopic,
+		"KAFKA_RECOVERY_SNAPSHOT_TOPIC": c.Kafka.RecoverySnapshotTopic,
+		"KAFKA_RECOVERY_CONSUMER_GROUP": c.Kafka.RecoveryConsumerGroup,
+	}
+	for name, value := range kafkaValues {
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("%s cannot be empty", name)
+		}
+	}
+
+	switch c.Kafka.SASLMechanism {
+	case "", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512":
+	default:
+		return fmt.Errorf("invalid KAFKA_SASL_MECHANISM: %q", c.Kafka.SASLMechanism)
+	}
+
+	if (c.Kafka.SASLMechanism == "") != (c.Kafka.SASLUser == "") {
+		return fmt.Errorf("KAFKA_SASL_MECHANISM and KAFKA_SASL_USER must be set together")
+	}
+
+	if c.Kafka.SASLMechanism != "" && c.Kafka.SASLPassword == "" {
+		return fmt.Errorf("KAFKA_SASL_PASSWORD is required when SASL is enabled")
+	}
+
+	if isProduction(c.ServiceEnv) && !c.Kafka.TLS && c.Kafka.SASLMechanism == "" {
+		return fmt.Errorf("production requires Kafka TLS or SASL authentication")
+	}
+
 	return nil
+}
+
+func isProduction(environment string) bool {
+	switch strings.ToLower(strings.TrimSpace(environment)) {
+	case "production", "prod":
+		return true
+	default:
+		return false
+	}
 }
