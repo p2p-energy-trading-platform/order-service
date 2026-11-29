@@ -55,13 +55,15 @@ func TestValidateAcceptsSupportedKafkaSecurity(t *testing.T) {
 
 func validConfig() *Config {
 	return &Config{
-		ServiceName:   "order-service",
-		ServiceEnv:    "development",
-		LogLevel:      "info",
-		PostgresURL:   "postgres://localhost/order_service",
-		RedisAddress:  "localhost:6379",
-		GRPCAddress:   ":50051",
-		HealthAddress: ":8080",
+		ServiceName:    "order-service",
+		ServiceEnv:     "development",
+		LogLevel:       "info",
+		PostgresURL:    "postgres://localhost/order_service",
+		RedisAddress:   "localhost:6379",
+		GRPCAddress:    ":50051",
+		HealthAddress:  ":8080",
+		AuthGRPCTarget: "auth-service:50051",
+		IoTGRPCTarget:  "iot-ingestion-dispatch:50051",
 		Kafka: KafkaConfig{
 			Brokers:               []string{"localhost:9092"},
 			ClientID:              "order-service",
