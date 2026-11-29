@@ -26,11 +26,10 @@ type OrderRepository interface {
 }
 
 type CreateOrderUseCase struct {
-	accounts        AccountChecker
-	participants    ParticipantResolver
-	orders          OrderRepository
-	creationEnabled bool
-	now             func() time.Time
+	accounts     AccountChecker
+	participants ParticipantResolver
+	orders       OrderRepository
+	now          func() time.Time
 }
 
 type CreateOrderResult struct {
@@ -38,22 +37,18 @@ type CreateOrderResult struct {
 	Replayed bool
 }
 
-func NewCreateOrderUseCase(accounts AccountChecker, participants ParticipantResolver, orders OrderRepository, creationEnabled bool) *CreateOrderUseCase {
+func NewCreateOrderUseCase(accounts AccountChecker, participants ParticipantResolver, orders OrderRepository) *CreateOrderUseCase {
 	return &CreateOrderUseCase{
-		accounts:        accounts,
-		participants:    participants,
-		orders:          orders,
-		creationEnabled: creationEnabled,
-		now:             time.Now,
+		accounts:     accounts,
+		participants: participants,
+		orders:       orders,
+		now:          time.Now,
 	}
 }
 
 func (useCase *CreateOrderUseCase) Create(ctx context.Context, userID string, request domain.CreateOrderRequest) (CreateOrderResult, error) {
 	if _, err := uuid.Parse(userID); err != nil {
 		return CreateOrderResult{}, domain.ErrUnauthenticated
-	}
-	if !useCase.creationEnabled {
-		return CreateOrderResult{}, domain.ErrOrderCreationDisabled
 	}
 
 	active, err := useCase.accounts.IsActive(ctx, userID)

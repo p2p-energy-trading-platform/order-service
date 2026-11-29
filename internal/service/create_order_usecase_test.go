@@ -52,7 +52,7 @@ func TestCreateReplaysBeforeIoTLookup(t *testing.T) {
 	existing := domain.Order{ID: uuid.New(), RequestFingerprint: domain.RequestFingerprint(request)}
 	participants := &participantStub{}
 	repository := &orderRepositoryStub{existing: &existing}
-	useCase := NewCreateOrderUseCase(accountStub{active: true}, participants, repository, true)
+	useCase := NewCreateOrderUseCase(accountStub{active: true}, participants, repository)
 	useCase.now = func() time.Time { return now }
 
 	result, err := useCase.Create(context.Background(), testUserID, request)
@@ -70,7 +70,7 @@ func TestCreateRejectsIdempotencyConflictBeforeIoTLookup(t *testing.T) {
 	existing := domain.Order{RequestFingerprint: domain.RequestFingerprint(request)}
 	existing.RequestFingerprint[0] ^= 0xff
 	participants := &participantStub{}
-	useCase := NewCreateOrderUseCase(accountStub{active: true}, participants, &orderRepositoryStub{existing: &existing}, true)
+	useCase := NewCreateOrderUseCase(accountStub{active: true}, participants, &orderRepositoryStub{existing: &existing})
 	useCase.now = func() time.Time { return now }
 
 	_, err := useCase.Create(context.Background(), testUserID, request)
@@ -88,7 +88,7 @@ func TestCreatePassesSellCapacityToRepository(t *testing.T) {
 		HouseID: "house-a", MeterID: "meter-a", GridID: "grid-a", CapacityWH: 2_500,
 	}}
 	repository := &orderRepositoryStub{}
-	useCase := NewCreateOrderUseCase(accountStub{active: true}, participants, repository, true)
+	useCase := NewCreateOrderUseCase(accountStub{active: true}, participants, repository)
 	useCase.now = func() time.Time { return now }
 
 	result, err := useCase.Create(context.Background(), testUserID, validRequest(now))
