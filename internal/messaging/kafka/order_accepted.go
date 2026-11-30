@@ -8,9 +8,9 @@ import (
 	"order-service/internal/domain"
 )
 
-type AcceptedEventEncoder struct{}
+type OrderCommandEncoder struct{}
 
-func (AcceptedEventEncoder) EncodeAccepted(order domain.Order, eventID string) ([]byte, error) {
+func (OrderCommandEncoder) EncodeAccepted(order domain.Order, eventID string) ([]byte, error) {
 	return proto.Marshal(&orderv1.OrderAccepted{
 		EventId:   eventID,
 		OrderId:   order.ID.String(),
@@ -24,5 +24,14 @@ func (AcceptedEventEncoder) EncodeAccepted(order domain.Order, eventID string) (
 		Quantity:  order.QuantityWH,
 		ExpiresAt: timestamppb.New(order.ExpiresAt),
 		CreatedAt: timestamppb.New(order.CreatedAt),
+	})
+}
+
+func (OrderCommandEncoder) EncodeCancelRequested(order domain.Order, eventID string) ([]byte, error) {
+	return proto.Marshal(&orderv1.OrderCancelRequested{
+		EventId:     eventID,
+		OrderId:     order.ID.String(),
+		UserId:      order.UserID,
+		RequestedAt: timestamppb.New(order.UpdatedAt),
 	})
 }

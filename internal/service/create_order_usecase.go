@@ -13,7 +13,7 @@ import (
 )
 
 type AccountChecker interface {
-	IsActive(ctx context.Context, userID string) (bool, error)
+	CanTrade(ctx context.Context, userID string) (bool, error)
 }
 
 type ParticipantResolver interface {
@@ -51,14 +51,14 @@ func (useCase *CreateOrderUseCase) Create(ctx context.Context, userID string, re
 		return CreateOrderResult{}, domain.ErrUnauthenticated
 	}
 
-	active, err := useCase.accounts.IsActive(ctx, userID)
+	canTrade, err := useCase.accounts.CanTrade(ctx, userID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return CreateOrderResult{}, ctx.Err()
 		}
 		return CreateOrderResult{}, domain.ErrAuthUnavailable
 	}
-	if !active {
+	if !canTrade {
 		return CreateOrderResult{}, domain.ErrPermissionDenied
 	}
 
@@ -106,7 +106,9 @@ func replayResult(existing domain.Order, fingerprint [sha256.Size]byte) (CreateO
 
 func mapStoreError(err error) error {
 	switch {
-	case errors.Is(err, domain.ErrIdempotencyConflict),
+	case errors.Is(err, domain.ErrOrderNotFound),
+		errors.Is(err, domain.ErrOrderNotCancellable),
+		errors.Is(err, domain.ErrIdempotencyConflict),
 		errors.Is(err, domain.ErrEnergyInsufficient),
 		errors.Is(err, domain.ErrEnergyAllocationConflict):
 		return err

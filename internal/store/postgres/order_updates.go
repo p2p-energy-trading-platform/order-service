@@ -167,8 +167,8 @@ func persistEngineUpdate(ctx context.Context, tx pgx.Tx, order domain.Order, pre
 	result, err := tx.Exec(ctx, `
 		UPDATE order_management_data.orders
 		SET status = $2, remaining_quantity_wh = $3, status_reason = NULLIF($4, ''),
-		    me_seq = $5, version = version + 1, updated_at = NOW(),
-		    terminal_at = CASE WHEN $6::boolean THEN NOW() ELSE NULL END
+		    me_seq = $5, version = version + 1, updated_at = statement_timestamp(),
+		    terminal_at = CASE WHEN $6::boolean THEN statement_timestamp() ELSE NULL END
 		WHERE order_id = $1 AND version = $7`,
 		order.ID, order.Status, order.RemainingQuantityWH, update.Reason,
 		int64(update.Sequence), order.Status.IsTerminal(), order.Version)

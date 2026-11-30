@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -30,12 +31,12 @@ type OutboxEvent struct {
 	Traceparent string
 }
 
-func insertOutbox(ctx context.Context, tx pgx.Tx, order domain.Order, eventID, topic string, payload []byte, meta domain.CommandMetadata) error {
+func insertOutbox(ctx context.Context, tx pgx.Tx, orderID uuid.UUID, eventID, topic, messageType string, payload []byte, meta domain.CommandMetadata) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO order_management_data.outbox_events
 			(event_id, aggregate_id, topic, record_key, message_type, payload, request_id, traceparent)
-		VALUES ($1, $2, $3, $4, 'order.accepted', $5, NULLIF($6, ''), NULLIF($7, ''))`,
-		eventID, order.ID, topic, order.ID.String(), payload, meta.RequestID, meta.Traceparent)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), NULLIF($8, ''))`,
+		eventID, orderID, topic, orderID.String(), messageType, payload, meta.RequestID, meta.Traceparent)
 	return err
 }
 

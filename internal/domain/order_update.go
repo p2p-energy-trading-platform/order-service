@@ -47,6 +47,9 @@ func (u EngineOrderUpdate) Validate() error {
 	if u.Status == StatusRejected && u.Reason == "" {
 		return fmt.Errorf("engine rejection must include a reason")
 	}
+	if u.Status == StatusExpired && u.Reason != "SLOT_ENDED" {
+		return fmt.Errorf("engine expiry must have reason SLOT_ENDED")
+	}
 	switch u.Status {
 	case StatusOpen, StatusPartiallyFilled, StatusFilled, StatusCancelled, StatusExpired, StatusRejected:
 		return nil
