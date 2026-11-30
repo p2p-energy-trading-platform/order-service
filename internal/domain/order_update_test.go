@@ -2,6 +2,30 @@ package domain
 
 import "testing"
 
+func TestMarketUpdateOutcomes(t *testing.T) {
+	order := Order{OrderType: OrderTypeMarket, Status: StatusPending, QuantityWH: 1000, RemainingQuantityWH: 1000}
+	for _, test := range []struct {
+		status    Status
+		reason    string
+		remaining int64
+		valid     bool
+	}{
+		{StatusOpen, "", 1000, false},
+		{StatusExpired, "SLOT_ENDED", 1000, false},
+		{StatusRejected, "ORDER_EXPIRED", 1000, true},
+		{StatusCancelled, "IOC_REMAINDER", 400, true},
+		{StatusCancelled, "IOC_REMAINDER", 1000, false},
+		{StatusCancelled, "NO_LIQUIDITY", 1000, true},
+		{StatusCancelled, "NO_LIQUIDITY", 400, false},
+		{StatusFilled, "", 0, true},
+	} {
+		_, err := order.EngineTransition(EngineOrderUpdate{Status: test.status, Reason: test.reason, RemainingWH: test.remaining})
+		if (err == nil) != test.valid {
+			t.Errorf("%s / %s with %d Wh remaining: %v, valid = %v", test.status, test.reason, test.remaining, err, test.valid)
+		}
+	}
+}
+
 func TestEngineUpdateReleasesOnlyUnusedSellEnergy(t *testing.T) {
 	order := Order{
 		Side: SideSell, OrderType: OrderTypeLimit, Status: StatusCancelPending,
