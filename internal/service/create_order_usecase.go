@@ -106,7 +106,9 @@ func replayResult(existing domain.Order, fingerprint [sha256.Size]byte) (CreateO
 
 func mapStoreError(err error) error {
 	switch {
-	case errors.Is(err, domain.ErrIdempotencyConflict),
+	case errors.Is(err, domain.ErrOrderNotFound),
+		errors.Is(err, domain.ErrOrderNotCancellable),
+		errors.Is(err, domain.ErrIdempotencyConflict),
 		errors.Is(err, domain.ErrEnergyInsufficient),
 		errors.Is(err, domain.ErrEnergyAllocationConflict):
 		return err
