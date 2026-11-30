@@ -103,7 +103,7 @@ func (repository *OrderRepository) createOnce(ctx context.Context, pending domai
 	if err != nil {
 		return domain.Order{}, false, fmt.Errorf("encode accepted event: %w", err)
 	}
-	if err := insertOutbox(ctx, tx, order, eventID, repository.topic, payload); err != nil {
+	if err := insertOutbox(ctx, tx, order, eventID, repository.topic, payload, pending.CommandMetadata); err != nil {
 		return domain.Order{}, false, mapError(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -173,15 +173,6 @@ func insertInitialHistory(ctx context.Context, tx pgx.Tx, order domain.Order) er
 		INSERT INTO order_management_data.order_status_history
 			(order_id, from_status, to_status, source, remaining_quantity_wh)
 		VALUES ($1, NULL, 'PENDING', 'USER', $2)`, order.ID, order.QuantityWH,
-	)
-	return err
-}
-
-func insertOutbox(ctx context.Context, tx pgx.Tx, order domain.Order, eventID, topic string, payload []byte) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO order_management_data.outbox_events
-			(event_id, aggregate_id, topic, record_key, message_type, payload)
-		VALUES ($1, $2, $3, $4, 'order.accepted', $5)`, eventID, order.ID, topic, order.ID.String(), payload,
 	)
 	return err
 }
