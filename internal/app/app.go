@@ -50,14 +50,14 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 		_ = authConn.Close()
 		return nil, fmt.Errorf("initialize IoT client: %w", err)
 	}
-	orders := postgres.NewOrderRepository(dbPool, orderkafka.AcceptedEventEncoder{}, cfg.Kafka.OrderAcceptedTopic)
+	orders := postgres.NewOrderRepository(dbPool, orderkafka.OrderCommandEncoder{}, cfg.Kafka.OrderAcceptedTopic, cfg.Kafka.CancelRequestedTopic)
 	createOrder := service.NewCreateOrderUseCase(
 		auth.New(authv1.NewAuthServiceClient(authConn)),
 		iot.New(iotv1.NewIotServiceClient(iotConn)),
 		orders,
 	)
 	grpcServer := transportgrpc.New(cfg.GRPCAddress, logger, transportgrpc.Services{
-		Order: grpcservices.NewOrderHandler(createOrder, service.NewOrderQueries(orders)),
+		Order: grpcservices.NewOrderHandler(createOrder, service.NewOrderQueries(orders), service.NewCancelOrderUseCase(orders)),
 	})
 
 	// Setup basic HTTP health check server
