@@ -15,18 +15,20 @@ import (
 
 const maxTransactionAttempts = 3
 
-type AcceptedEventEncoder interface {
+type OrderCommandEncoder interface {
 	EncodeAccepted(order domain.Order, eventID string) ([]byte, error)
+	EncodeCancelRequested(order domain.Order, eventID string) ([]byte, error)
 }
 
 type OrderRepository struct {
-	pool    *pgxpool.Pool
-	encoder AcceptedEventEncoder
-	topic   string
+	pool          *pgxpool.Pool
+	encoder       OrderCommandEncoder
+	acceptedTopic string
+	cancelTopic   string
 }
 
-func NewOrderRepository(pool *pgxpool.Pool, encoder AcceptedEventEncoder, acceptedTopic string) *OrderRepository {
-	return &OrderRepository{pool: pool, encoder: encoder, topic: acceptedTopic}
+func NewOrderRepository(pool *pgxpool.Pool, encoder OrderCommandEncoder, acceptedTopic, cancelTopic string) *OrderRepository {
+	return &OrderRepository{pool: pool, encoder: encoder, acceptedTopic: acceptedTopic, cancelTopic: cancelTopic}
 }
 
 func (repository *OrderRepository) FindByIdempotencyKey(ctx context.Context, userID, key string) (*domain.Order, error) {
@@ -103,7 +105,7 @@ func (repository *OrderRepository) createOnce(ctx context.Context, pending domai
 	if err != nil {
 		return domain.Order{}, false, fmt.Errorf("encode accepted event: %w", err)
 	}
-	if err := insertOutbox(ctx, tx, order, eventID, repository.topic, payload, pending.CommandMetadata); err != nil {
+	if err := insertOutbox(ctx, tx, order.ID, eventID, repository.acceptedTopic, "order.accepted", payload, pending.CommandMetadata); err != nil {
 		return domain.Order{}, false, mapError(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

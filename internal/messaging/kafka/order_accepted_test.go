@@ -18,7 +18,7 @@ func TestEncodeAcceptedMarketOrder(t *testing.T) {
 		Price: 4500, QuantityWH: 1000, DeliverySlotStart: time.Now().UTC().Truncate(time.Hour),
 	}
 	eventID := uuid.NewString()
-	payload, err := (AcceptedEventEncoder{}).EncodeAccepted(order, eventID)
+	payload, err := (OrderCommandEncoder{}).EncodeAccepted(order, eventID)
 	if err != nil {
 		t.Fatal(err)
 	}
