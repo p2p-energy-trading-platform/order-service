@@ -28,6 +28,8 @@ func MaintainKafkaState(ctx context.Context, logger *slog.Logger, orders *postgr
 				logger.Warn("order outbox has commands unpublished for at least 30 seconds")
 			}
 
+			checkOrderAlerts(ctx, logger, orders)
+
 			pruneCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 			_, err = orders.PruneProcessedUpdates(pruneCtx, 10000)
 			cancel()
@@ -35,5 +37,27 @@ func MaintainKafkaState(ctx context.Context, logger *slog.Logger, orders *postgr
 				logger.Error("prune processed order updates", "error", err)
 			}
 		}
+	}
+}
+
+func checkOrderAlerts(ctx context.Context, logger *slog.Logger, orders *postgres.OrderRepository) {
+	checkCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	alerts, err := orders.CheckOrderAlerts(checkCtx)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		logger.Error("check overdue orders", "error", err)
+		return
+	}
+	if alerts.PendingAcknowledgement {
+		logger.Warn("orders waiting at least 30 seconds for engine acknowledgement")
+	}
+	if alerts.PendingCancellation {
+		logger.Warn("orders waiting at least 30 seconds for engine cancellation outcome")
+	}
+	if alerts.PastExpiry {
+		logger.Warn("non-terminal orders past their expiry deadline")
 	}
 }
