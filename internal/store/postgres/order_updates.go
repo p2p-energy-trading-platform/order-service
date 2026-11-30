@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"order-service/internal/domain"
 )
@@ -81,14 +83,17 @@ func applyEngineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrder
 	if seq < order.MESequence {
 		return "", nil
 	}
-	nextStatus, transitionErr := order.EngineTransition(update)
-	unchanged := nextStatus == order.Status && update.RemainingWH == order.RemainingQuantityWH
 	if seq == order.MESequence {
-		if transitionErr == nil && unchanged {
+		statusMatches := update.Status == order.Status
+		if order.Status == domain.StatusCancelPending && order.OrderType == domain.OrderTypeLimit {
+			statusMatches = update.Status == domain.StatusOpen || update.Status == domain.StatusPartiallyFilled
+		}
+		if statusMatches && update.RemainingWH == order.RemainingQuantityWH {
 			return "", nil
 		}
 		return quarantineUpdate(ctx, tx, update, record, "APPLY", "engine sequence reused with different state", true)
 	}
+	nextStatus, transitionErr := order.EngineTransition(update)
 	if transitionErr != nil {
 		stage := "APPLY"
 		if order.Status.IsTerminal() {
@@ -96,7 +101,7 @@ func applyEngineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrder
 		}
 		return quarantineUpdate(ctx, tx, update, record, stage, transitionErr.Error(), true)
 	}
-	if unchanged {
+	if nextStatus == order.Status && update.RemainingWH == order.RemainingQuantityWH {
 		_, err := tx.Exec(ctx, `UPDATE order_management_data.orders SET me_seq = $2 WHERE order_id = $1`, order.ID, seq)
 		return "", err
 	}
@@ -114,17 +119,48 @@ func quarantineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrderU
 			return "", err
 		}
 	}
+	return stage, insertUpdateDeadLetter(ctx, tx, record, update.EventID.String(), stage, message)
+}
+
+func (r *OrderRepository) DeadLetterUpdate(ctx context.Context, record UpdateRecord, eventID, stage string, cause error) error {
+	return mapError(insertUpdateDeadLetter(ctx, r.pool, record, eventID, stage, cause.Error()))
+}
+
+type deadLetterWriter interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func insertUpdateDeadLetter(ctx context.Context, writer deadLetterWriter, record UpdateRecord, eventID, stage, message string) error {
 	payload := record.Payload
 	if payload == nil {
 		payload = []byte{}
 	}
-	_, err := tx.Exec(ctx, `
+	_, err := writer.Exec(ctx, `
 		INSERT INTO order_management_data.consumer_dead_letters
 			(topic, kafka_partition, kafka_offset, record_key, event_id, stage, error, payload)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, $8)
 		ON CONFLICT (topic, kafka_partition, kafka_offset) DO NOTHING`,
-		record.Topic, record.Partition, record.Offset, record.Key, update.EventID.String(), stage, message, payload)
-	return stage, err
+		record.Topic, record.Partition, record.Offset, deadLetterText(record.Key), deadLetterText(eventID), stage, deadLetterText(message), payload)
+	return err
+}
+
+func deadLetterText(value string) string {
+	// Kafka keys can contain arbitrary bytes. PostgreSQL TEXT cannot store
+	// invalid UTF-8 or NUL. The original protobuf bytes stay in payload.
+	return strings.ReplaceAll(strings.ToValidUTF8(value, "\uFFFD"), "\x00", "\uFFFD")
+}
+
+func (r *OrderRepository) PruneProcessedUpdates(ctx context.Context, limit int) (int64, error) {
+	result, err := r.pool.Exec(ctx, `
+		WITH expired AS (
+			SELECT event_id FROM order_management_data.processed_events
+			WHERE processed_at < NOW() - INTERVAL '7 days'
+			ORDER BY processed_at
+			LIMIT $1 FOR UPDATE SKIP LOCKED
+		)
+		DELETE FROM order_management_data.processed_events e
+		USING expired WHERE e.event_id = expired.event_id`, limit)
+	return result.RowsAffected(), mapError(err)
 }
 
 func persistEngineUpdate(ctx context.Context, tx pgx.Tx, order domain.Order, previous domain.Status, update domain.EngineOrderUpdate) error {

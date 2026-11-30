@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl/plain"
@@ -14,7 +15,7 @@ import (
 
 // Clients contains the Kafka roles used by the order service. The state and
 // recovery consumers are separate because Kafka consumer groups are configured
-// per client. Processing loops are added by the workers that own each contract.
+// per client.
 type Clients struct {
 	Producer         *kgo.Client
 	StateConsumer    *kgo.Client
@@ -31,6 +32,8 @@ func NewClients(cfg config.KafkaConfig) (*Clients, error) {
 		kgo.SeedBrokers(cfg.Brokers...),
 		kgo.ClientID(cfg.ClientID + "-producer"),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
+		kgo.RecordDeliveryTimeout(10 * time.Second),
+		kgo.ProduceRequestTimeout(5 * time.Second),
 	}
 	producerOpts = append(producerOpts, securityOpts...)
 
@@ -46,6 +49,8 @@ func NewClients(cfg config.KafkaConfig) (*Clients, error) {
 		kgo.ConsumeTopics(cfg.OrderStateTopic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),
+		kgo.BlockRebalanceOnPoll(),
+		kgo.FetchIsolationLevel(kgo.ReadCommitted()),
 	}
 	stateOpts = append(stateOpts, securityOpts...)
 
@@ -93,7 +98,7 @@ func (c *Clients) Close(ctx context.Context) error {
 		}
 	}
 	if c.StateConsumer != nil {
-		c.StateConsumer.Close()
+		c.StateConsumer.CloseAllowingRebalance()
 	}
 	if c.RecoveryConsumer != nil {
 		c.RecoveryConsumer.Close()

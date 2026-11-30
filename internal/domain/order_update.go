@@ -44,6 +44,9 @@ func (u EngineOrderUpdate) Validate() error {
 	if u.Sequence == 0 {
 		return fmt.Errorf("engine sequence must be positive")
 	}
+	if u.Status == StatusRejected && u.Reason == "" {
+		return fmt.Errorf("engine rejection must include a reason")
+	}
 	switch u.Status {
 	case StatusOpen, StatusPartiallyFilled, StatusFilled, StatusCancelled, StatusExpired, StatusRejected:
 		return nil
@@ -90,8 +93,20 @@ func (o Order) EngineTransition(u EngineOrderUpdate) (Status, error) {
 		}
 		return "", fmt.Errorf("engine update conflicts with terminal order")
 	}
-	if o.OrderType == OrderTypeMarket && (u.Status == StatusOpen || u.Status == StatusPartiallyFilled) {
-		return "", fmt.Errorf("MARKET order cannot rest")
+	if o.OrderType == OrderTypeMarket {
+		switch u.Status {
+		case StatusOpen, StatusPartiallyFilled:
+			return "", fmt.Errorf("MARKET order cannot rest")
+		case StatusExpired:
+			return "", fmt.Errorf("an expired MARKET placement must be rejected")
+		case StatusCancelled:
+			if u.Reason == "IOC_REMAINDER" && u.RemainingWH >= o.QuantityWH {
+				return "", fmt.Errorf("MARKET IOC remainder requires a fill")
+			}
+			if u.Reason == "NO_LIQUIDITY" && u.RemainingWH != o.QuantityWH {
+				return "", fmt.Errorf("MARKET cancellation for no liquidity cannot include a fill")
+			}
+		}
 	}
 	switch o.Status {
 	case StatusPending:
