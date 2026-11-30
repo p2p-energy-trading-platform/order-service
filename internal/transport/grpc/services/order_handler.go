@@ -53,6 +53,10 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, request *orderv1.CreateO
 		Price:          request.GetPricePerKwh(),
 		QuantityWH:     request.GetQuantityWh(),
 		DeliveryStart:  start.AsTime(),
+		CommandMetadata: domain.CommandMetadata{
+			RequestID:   singleMetadataValue(ctx, "x-request-id"),
+			Traceparent: singleMetadataValue(ctx, "traceparent"),
+		},
 	}
 	if end != nil {
 		input.DeliveryEnd = end.AsTime()
@@ -75,6 +79,14 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, request *orderv1.CreateO
 		return nil, toStatus(err)
 	}
 	return &orderv1.CreateOrderResponse{Order: orderResponse(result.Order), Replayed: result.Replayed}, nil
+}
+
+func singleMetadataValue(ctx context.Context, key string) string {
+	values := metadata.ValueFromIncomingContext(ctx, key)
+	if len(values) == 1 {
+		return values[0]
+	}
+	return ""
 }
 
 func (h *OrderHandler) GetOrder(ctx context.Context, request *orderv1.GetOrderRequest) (*orderv1.GetOrderResponse, error) {
