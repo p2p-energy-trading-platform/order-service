@@ -1,6 +1,25 @@
 package domain
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func TestEngineExpiryRequiresSlotEnded(t *testing.T) {
+	update := EngineOrderUpdate{
+		EventID: uuid.New(), OrderID: uuid.New(), UserID: uuid.New(),
+		Status: StatusExpired, Sequence: 2, RemainingWH: 1500, UpdatedAt: time.Now(),
+	}
+	if err := update.Validate(); err == nil {
+		t.Fatal("expiry without SLOT_ENDED was accepted")
+	}
+	update.Reason = "SLOT_ENDED"
+	if err := update.Validate(); err != nil {
+		t.Fatalf("valid expiry rejected: %v", err)
+	}
+}
 
 func TestMarketUpdateOutcomes(t *testing.T) {
 	order := Order{OrderType: OrderTypeMarket, Status: StatusPending, QuantityWH: 1000, RemainingQuantityWH: 1000}
