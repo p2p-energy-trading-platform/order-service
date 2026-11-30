@@ -50,13 +50,19 @@ const (
 )
 
 type CreateOrderRequest struct {
-	IdempotencyKey string
-	Side           Side
-	OrderType      OrderType
-	Price          int64
-	QuantityWH     int64
-	DeliveryStart  time.Time
-	DeliveryEnd    time.Time
+	IdempotencyKey  string
+	Side            Side
+	OrderType       OrderType
+	Price           int64
+	QuantityWH      int64
+	DeliveryStart   time.Time
+	DeliveryEnd     time.Time
+	CommandMetadata CommandMetadata
+}
+
+type CommandMetadata struct {
+	RequestID   string
+	Traceparent string
 }
 
 type Participant struct {
@@ -83,6 +89,7 @@ type NewOrder struct {
 	RequestFingerprint [sha256.Size]byte
 	CapacityWH         int64
 	CreatedAt          time.Time
+	CommandMetadata    CommandMetadata
 }
 
 type Order struct {
@@ -194,7 +201,7 @@ func NewPendingOrder(userID string, request CreateOrderRequest, participant Part
 		Side: request.Side, OrderType: request.OrderType, Price: request.Price, QuantityWH: request.QuantityWH,
 		DeliverySlotStart: request.DeliveryStart, DeliverySlotEnd: request.DeliveryEnd, ExpiresAt: expiresAt,
 		IdempotencyKey: request.IdempotencyKey, RequestFingerprint: RequestFingerprint(request),
-		CapacityWH: participant.CapacityWH, CreatedAt: now.UTC(),
+		CapacityWH: participant.CapacityWH, CreatedAt: now.UTC(), CommandMetadata: request.CommandMetadata,
 	}
 }
 
