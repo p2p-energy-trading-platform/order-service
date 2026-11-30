@@ -21,7 +21,7 @@ func New(client authv1.AuthServiceClient) *Client {
 	return &Client{client: client}
 }
 
-func (client *Client) IsActive(ctx context.Context, userID string) (bool, error) {
+func (client *Client) CanTrade(ctx context.Context, userID string) (bool, error) {
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	response, err := client.client.GetUser(callCtx, &authv1.GetUserRequest{UserId: userID})
@@ -35,6 +35,6 @@ func (client *Client) IsActive(ctx context.Context, userID string) (bool, error)
 		return false, domain.ErrAuthUnavailable
 	}
 
-	// NOTE: Role and KYC state do not determine eligibility to trade (for now)
-	return response.GetStatus() == "ACTIVE", nil
+	// KYC does not currently determine trading eligibility.
+	return response.GetStatus() == "ACTIVE" && response.GetRole() == "user", nil
 }

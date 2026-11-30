@@ -15,7 +15,7 @@ const testUserID = "d9428888-122b-11e1-b85c-61cd3cbb3210"
 
 type accountStub struct{ active bool }
 
-func (stub accountStub) IsActive(context.Context, string) (bool, error) {
+func (stub accountStub) CanTrade(context.Context, string) (bool, error) {
 	return stub.active, nil
 }
 
