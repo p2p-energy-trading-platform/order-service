@@ -12,13 +12,18 @@ func TestSplitListTrimsAndDropsEmptyBrokers(t *testing.T) {
 	}
 }
 
-func TestValidateRejectsUnauthenticatedKafkaInProduction(t *testing.T) {
-	cfg := validConfig()
-	cfg.ServiceEnv = "production"
-
-	err := cfg.Validate()
-	if err == nil || !strings.Contains(err.Error(), "production requires Kafka TLS or SASL") {
-		t.Fatalf("Validate() error = %v", err)
+func TestValidateRejectsKafkaWithoutTLSInProduction(t *testing.T) {
+	for _, mechanism := range []string{"", "SCRAM-SHA-512"} {
+		cfg := validConfig()
+		cfg.ServiceEnv = "production"
+		if mechanism != "" {
+			cfg.Kafka.SASLMechanism = mechanism
+			cfg.Kafka.SASLUser = "order-service"
+			cfg.Kafka.SASLPassword = "secret"
+		}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "production requires Kafka TLS") {
+			t.Fatalf("Validate() with SASL %q error = %v", mechanism, err)
+		}
 	}
 }
 
@@ -32,8 +37,9 @@ func TestValidateAcceptsSupportedKafkaSecurity(t *testing.T) {
 			set:  func(c *Config) { c.Kafka.TLS = true },
 		},
 		{
-			name: "SCRAM",
+			name: "TLS with SCRAM",
 			set: func(c *Config) {
+				c.Kafka.TLS = true
 				c.Kafka.SASLMechanism = "SCRAM-SHA-512"
 				c.Kafka.SASLUser = "order-service"
 				c.Kafka.SASLPassword = "secret"

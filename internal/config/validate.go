@@ -79,8 +79,8 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("KAFKA_SASL_PASSWORD is required when SASL is enabled")
 	}
 
-	if isProduction(c.ServiceEnv) && !c.Kafka.TLS && c.Kafka.SASLMechanism == "" {
-		return fmt.Errorf("production requires Kafka TLS or SASL authentication")
+	if isProduction(c.ServiceEnv) && !c.Kafka.TLS {
+		return fmt.Errorf("production requires Kafka TLS")
 	}
 
 	return nil
