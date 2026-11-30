@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	authv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/auth/v1"
@@ -21,6 +22,7 @@ import (
 	"order-service/internal/store/postgres"
 	transportgrpc "order-service/internal/transport/grpc"
 	grpcservices "order-service/internal/transport/grpc/services"
+	"order-service/internal/worker"
 )
 
 type App struct {
@@ -33,8 +35,9 @@ type App struct {
 	authConn     *grpc.ClientConn
 	iotConn      *grpc.ClientConn
 	orders       *postgres.OrderRepository
-	stopLedger   context.CancelFunc
-	ledgerDone   chan struct{}
+	outbox       *postgres.OutboxRepository
+	stopWorkers  context.CancelFunc
+	workersDone  chan struct{}
 }
 
 func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaClients *orderkafka.Clients) (*App, error) {
@@ -79,6 +82,7 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 		authConn:     authConn,
 		iotConn:      iotConn,
 		orders:       orders,
+		outbox:       postgres.NewOutboxRepository(dbPool),
 	}, nil
 }
 
@@ -96,12 +100,17 @@ func (a *App) Start(ctx context.Context) error {
 	}()
 	a.grpcServer.SetReady(true)
 
-	ledgerCtx, cancel := context.WithCancel(context.Background())
-	a.stopLedger = cancel
-	a.ledgerDone = make(chan struct{})
+	workerCtx, cancel := context.WithCancel(context.Background())
+	a.stopWorkers = cancel
+	a.workersDone = make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Go(func() { monitorLedger(workerCtx, a.logger, a.orders) })
+	workers.Go(func() { worker.RelayOutbox(workerCtx, a.logger, a.outbox, a.kafkaClients.Producer) })
+	workers.Go(func() { worker.ConsumeOrderState(workerCtx, a.logger, a.orders, a.kafkaClients.StateConsumer) })
+	workers.Go(func() { worker.MaintainKafkaState(workerCtx, a.logger, a.orders, a.outbox) })
 	go func() {
-		defer close(a.ledgerDone)
-		monitorLedger(ledgerCtx, a.logger, a.orders)
+		workers.Wait()
+		close(a.workersDone)
 	}()
 
 	// Start Health Check server
@@ -117,8 +126,8 @@ func (a *App) Start(ctx context.Context) error {
 
 func (a *App) Stop(ctx context.Context) {
 	a.logger.Info("Shutting down application servers...")
-	if a.stopLedger != nil {
-		a.stopLedger()
+	if a.stopWorkers != nil {
+		a.stopWorkers()
 	}
 
 	// Graceful stop for gRPC
@@ -133,16 +142,14 @@ func (a *App) Stop(ctx context.Context) {
 		a.logger.Error("Error shutting down health server", "error", err)
 	}
 
-	// Kafka clients close before PostgreSQL
-	if err := a.kafkaClients.Close(ctx); err != nil {
-		a.logger.Error("Error shutting down Kafka clients", "error", err)
-	}
-
-	if a.ledgerDone != nil {
+	if a.workersDone != nil {
 		select {
-		case <-a.ledgerDone:
+		case <-a.workersDone:
 		case <-ctx.Done():
 		}
+	}
+	if err := a.kafkaClients.Close(ctx); err != nil {
+		a.logger.Error("Error shutting down Kafka clients", "error", err)
 	}
 
 	// Close Postgres pool
