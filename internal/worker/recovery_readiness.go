@@ -98,7 +98,7 @@ func orderStateCaughtUp(
 		break
 	}
 	if !foundTopic {
-		return false, fmt.Errorf("Kafka metadata did not contain topic %q", topic)
+		return false, fmt.Errorf("kafka metadata did not contain topic %q", topic)
 	}
 	if len(partitions) == 0 {
 		return false, fmt.Errorf("topic %q has no partitions", topic)
