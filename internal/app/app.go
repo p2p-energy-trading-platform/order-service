@@ -26,18 +26,19 @@ import (
 )
 
 type App struct {
-	cfg          *config.Config
-	logger       *slog.Logger
-	dbPool       *pgxpool.Pool
-	kafkaClients *orderkafka.Clients
-	grpcServer   *transportgrpc.Server
-	healthServer *http.Server
-	authConn     *grpc.ClientConn
-	iotConn      *grpc.ClientConn
-	orders       *postgres.OrderRepository
-	outbox       *postgres.OutboxRepository
-	stopWorkers  context.CancelFunc
-	workersDone  chan struct{}
+	cfg            *config.Config
+	logger         *slog.Logger
+	dbPool         *pgxpool.Pool
+	kafkaClients   *orderkafka.Clients
+	grpcServer     *transportgrpc.Server
+	healthServer   *http.Server
+	authConn       *grpc.ClientConn
+	iotConn        *grpc.ClientConn
+	orders         *postgres.OrderRepository
+	outbox         *postgres.OutboxRepository
+	recoveryOrders *postgres.RecoveryRepository
+	stopWorkers    context.CancelFunc
+	workersDone    chan struct{}
 }
 
 func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaClients *orderkafka.Clients) (*App, error) {
@@ -51,6 +52,7 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 		return nil, fmt.Errorf("initialize IoT client: %w", err)
 	}
 	orders := postgres.NewOrderRepository(dbPool, orderkafka.OrderCommandEncoder{}, cfg.Kafka.OrderAcceptedTopic, cfg.Kafka.CancelRequestedTopic)
+	recoveryOrders := postgres.NewRecoveryRepository(dbPool)
 	createOrder := service.NewCreateOrderUseCase(
 		auth.New(authv1.NewAuthServiceClient(authConn)),
 		iot.New(iotv1.NewIotServiceClient(iotConn)),
@@ -73,16 +75,17 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 	}
 
 	return &App{
-		cfg:          cfg,
-		logger:       logger,
-		dbPool:       dbPool,
-		kafkaClients: kafkaClients,
-		grpcServer:   grpcServer,
-		healthServer: healthServer,
-		authConn:     authConn,
-		iotConn:      iotConn,
-		orders:       orders,
-		outbox:       postgres.NewOutboxRepository(dbPool),
+		cfg:            cfg,
+		logger:         logger,
+		dbPool:         dbPool,
+		kafkaClients:   kafkaClients,
+		grpcServer:     grpcServer,
+		healthServer:   healthServer,
+		authConn:       authConn,
+		iotConn:        iotConn,
+		orders:         orders,
+		outbox:         postgres.NewOutboxRepository(dbPool),
+		recoveryOrders: recoveryOrders,
 	}, nil
 }
 
@@ -107,6 +110,19 @@ func (a *App) Start(ctx context.Context) error {
 	workers.Go(func() { monitorLedger(workerCtx, a.logger, a.orders) })
 	workers.Go(func() { worker.RelayOutbox(workerCtx, a.logger, a.outbox, a.kafkaClients.Producer) })
 	workers.Go(func() { worker.ConsumeOrderState(workerCtx, a.logger, a.orders, a.kafkaClients.StateConsumer) })
+	workers.Go(func() {
+		worker.ConsumeRecoveryRequests(
+			workerCtx,
+			a.logger,
+			a.kafkaClients.RecoveryConsumer,
+			a.kafkaClients.StateConsumer,
+			a.kafkaClients.Producer,
+			a.recoveryOrders,
+			a.cfg.Kafka.RecoverySnapshotTopic,
+			a.cfg.Kafka.OrderStateTopic,
+			a.cfg.Kafka.StateConsumerGroup,
+		)
+	})
 	workers.Go(func() { worker.MaintainKafkaState(workerCtx, a.logger, a.orders, a.outbox) })
 	go func() {
 		workers.Wait()
