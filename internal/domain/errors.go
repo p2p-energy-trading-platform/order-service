@@ -39,6 +39,9 @@ const (
 	ReasonEnergyInsufficient       ReasonCode = "ENERGY_INSUFFICIENT"
 	ReasonIoTUnavailable           ReasonCode = "IOT_UNAVAILABLE"
 	ReasonAuthUnavailable          ReasonCode = "AUTH_UNAVAILABLE"
+	ReasonBillingUnavailable       ReasonCode = "BILLING_UNAVAILABLE"
+	ReasonInsufficientFunds        ReasonCode = "INSUFFICIENT_FUNDS"
+	ReasonWalletFrozen             ReasonCode = "WALLET_FROZEN"
 	ReasonInternalError            ReasonCode = "INTERNAL_ERROR"
 )
 
@@ -114,6 +117,10 @@ var (
 	ErrEnergyInsufficient       = errors.New("domain: insufficient available energy")
 	ErrIoTUnavailable           = errors.New("domain: iot service unavailable")
 	ErrAuthUnavailable          = errors.New("domain: auth service unavailable")
+	ErrHoldNotFound             = errors.New("billing hold not found")
+	ErrBillingUnavailable       = errors.New("domain: billing service unavailable")
+	ErrInsufficientFunds        = errors.New("domain: insufficient available funds")
+	ErrWalletFrozen             = errors.New("domain: wallet is frozen")
 	ErrInternal                 = errors.New("domain: internal error")
 )
 

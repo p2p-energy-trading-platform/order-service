@@ -16,6 +16,12 @@ func (c *Config) Validate() error {
 	if c.ServiceEnv == "" {
 		return fmt.Errorf("SERVICE_ENV cannot be empty")
 	}
+	if strings.TrimSpace(c.BillingGRPCTarget) == "" {
+		return fmt.Errorf("BILLING_SERVICE_GRPC_TARGET is required")
+	}
+	if c.Kafka.OrderStateTopic == c.Kafka.TradeExecutedTopic {
+		return fmt.Errorf("order state and trade execution topics must differ")
+	}
 
 	// Validate log level
 	validLogLevels := map[string]bool{
@@ -54,6 +60,7 @@ func (c *Config) Validate() error {
 		"KAFKA_ORDER_ACCEPTED_TOPIC":    c.Kafka.OrderAcceptedTopic,
 		"KAFKA_CANCEL_REQUESTED_TOPIC":  c.Kafka.CancelRequestedTopic,
 		"KAFKA_ORDER_STATE_TOPIC":       c.Kafka.OrderStateTopic,
+		"KAFKA_TRADE_EXECUTED_TOPIC":    c.Kafka.TradeExecutedTopic,
 		"KAFKA_STATE_CONSUMER_GROUP":    c.Kafka.StateConsumerGroup,
 		"KAFKA_RECOVERY_REQUEST_TOPIC":  c.Kafka.RecoveryRequestTopic,
 		"KAFKA_RECOVERY_SNAPSHOT_TOPIC": c.Kafka.RecoverySnapshotTopic,

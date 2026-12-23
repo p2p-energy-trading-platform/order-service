@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -56,68 +57,48 @@ func TestRecoveryRecordContainsRequestKeyHeaderAndPayload(t *testing.T) {
 	}
 }
 
-func TestBuildRecoveryChunks(t *testing.T) {
-	tests := []struct {
-		name       string
-		orderCount int
-		wantSizes  []int
-	}{
-		{name: "empty snapshot", orderCount: 0, wantSizes: []int{}},
-		{name: "one order", orderCount: 1, wantSizes: []int{1}},
-		{name: "exact chunk", orderCount: 500, wantSizes: []int{500}},
-		{name: "one over chunk", orderCount: 501, wantSizes: []int{500, 1}},
-		{name: "multiple chunks", orderCount: 1201, wantSizes: []int{500, 500, 201}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			orders := make([]*orderv1.RecoveredOrder, tt.orderCount)
-			for i := range orders {
-				orders[i] = &orderv1.RecoveredOrder{OrderId: string(rune(i + 1))}
-			}
-
-			chunks := buildRecoveryChunks("request-123", orders)
-			if len(chunks) != len(tt.wantSizes) {
-				t.Fatalf("chunk count = %d, want %d", len(chunks), len(tt.wantSizes))
-			}
-
-			nextOrder := 0
-			for i, chunk := range chunks {
-				if chunk.GetRequestId() != "request-123" {
-					t.Errorf("chunk %d request ID = %q", i, chunk.GetRequestId())
-				}
-				if chunk.GetChunkIndex() != uint32(i) {
-					t.Errorf("chunk %d index = %d", i, chunk.GetChunkIndex())
-				}
-				if got := len(chunk.GetOrders()); got != tt.wantSizes[i] {
-					t.Errorf("chunk %d size = %d, want %d", i, got, tt.wantSizes[i])
-				}
-				if len(chunk.GetOrders()) > recoveryChunkSize {
-					t.Errorf("chunk %d exceeds maximum size: %d", i, len(chunk.GetOrders()))
-				}
-				for _, order := range chunk.GetOrders() {
-					if order != orders[nextOrder] {
-						t.Fatalf("order %d was reordered or replaced", nextOrder)
-					}
-					nextOrder++
-				}
-			}
-			if nextOrder != tt.orderCount {
-				t.Fatalf("covered %d orders, want %d", nextOrder, tt.orderCount)
-			}
-		})
-	}
-}
-
 type recoveryTestStore struct {
 	orders []postgres.RecoveryOrder
 	err    error
 	calls  int
+	cached *postgres.RecoverySnapshot
+	chunks [][]byte
 }
 
-func (s *recoveryTestStore) Snapshot(context.Context) ([]postgres.RecoveryOrder, error) {
+func (s *recoveryTestStore) CachedSnapshot(context.Context, string) (*postgres.RecoverySnapshot, error) {
+	return s.cached, nil
+}
+
+func (s *recoveryTestStore) Snapshot(_ context.Context, _, _ string, encode postgres.RecoveryEncoder) (*postgres.RecoverySnapshot, error) {
 	s.calls++
-	return s.orders, s.err
+	if s.err != nil {
+		return nil, s.err
+	}
+	for start := 0; start < len(s.orders); start += postgres.RecoveryChunkSize {
+		payload, err := encode(uint32(len(s.chunks)), s.orders[start:min(start+postgres.RecoveryChunkSize, len(s.orders))])
+		if err != nil {
+			return nil, err
+		}
+		s.chunks = append(s.chunks, payload)
+	}
+	s.cached = &postgres.RecoverySnapshot{At: time.Now(), ChunkCount: uint32(len(s.chunks)), OrderCount: uint64(len(s.orders))}
+	return s.cached, nil
+}
+
+func (s *recoveryTestStore) Chunk(_ context.Context, _ string, index uint32) ([]byte, error) {
+	return s.chunks[index], nil
+}
+
+func TestRecoveryFailureRewindsBeforeNextPoll(t *testing.T) {
+	record := &kgo.Record{Topic: "requests", Offset: 30, LeaderEpoch: 2}
+	for _, publishErr := range []error{errors.New("publish failed"), nil} {
+		commits := 0
+		offsets := &stateOffsetsStub{commit: func(*kgo.Record) error { commits++; return errors.New("commit failed") }}
+		err := finishRecoveryRecord(t.Context(), offsets, record, publishErr)
+		if err == nil || offsets.rewind["requests"][0] != (kgo.EpochOffset{Epoch: 2, Offset: 30}) || (publishErr != nil && commits != 0) {
+			t.Fatalf("failure did not rewind safely: %v, commits %d", err, commits)
+		}
+	}
 }
 
 type publishedRecoveryMessage struct {
@@ -173,7 +154,14 @@ func TestProcessRecoveryRequestFailurePaths(t *testing.T) {
 			readiness := func(context.Context, *kgo.Client, string, string, time.Duration) error {
 				return tt.readinessErr
 			}
-			publisher := func(_ context.Context, topic, requestID, messageType string, message proto.Message) error {
+			publisher := func(_ context.Context, topic, requestID, messageType string, payload []byte) error {
+				message := new(orderv1.RecoveryUnavailable)
+				if err := proto.Unmarshal(payload, message); err != nil {
+					return err
+				}
+				if message.Detail == "database connection failed" || message.Detail == "metadata unavailable" {
+					t.Fatal("internal error published")
+				}
 				published = append(published, publishedRecoveryMessage{
 					topic: topic, requestID: requestID, messageType: messageType, message: message,
 				})
@@ -242,7 +230,14 @@ func TestProcessRecoveryRequestSuccessfulSnapshot(t *testing.T) {
 
 	store := &recoveryTestStore{orders: orders}
 	var published []publishedRecoveryMessage
-	publisher := func(_ context.Context, topic, requestID, messageType string, message proto.Message) error {
+	publisher := func(_ context.Context, topic, requestID, messageType string, payload []byte) error {
+		var message proto.Message = new(orderv1.RecoverySnapshotChunk)
+		if messageType == "recovery.snapshot_complete" {
+			message = new(orderv1.RecoverySnapshotComplete)
+		}
+		if err := proto.Unmarshal(payload, message); err != nil {
+			return err
+		}
 		published = append(published, publishedRecoveryMessage{
 			topic: topic, requestID: requestID, messageType: messageType, message: message,
 		})
@@ -252,18 +247,35 @@ func TestProcessRecoveryRequestSuccessfulSnapshot(t *testing.T) {
 		return nil
 	}
 
-	err := processRecoveryRequestWithDeps(
-		context.Background(),
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		&orderv1.RecoveryRequested{RequestId: "request-success"},
-		nil,
-		store,
-		"order.recovery.snapshots",
-		"order.state",
-		"order-service",
-		readiness,
-		publisher,
-	)
+	run := func(publisher recoveryMessagePublisher) error {
+		return processRecoveryRequestWithDeps(
+			context.Background(),
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			&orderv1.RecoveryRequested{RequestId: "request-success"},
+			nil,
+			store,
+			"order.recovery.snapshots",
+			"order.state",
+			"order-service",
+			readiness,
+			publisher,
+		)
+	}
+	// Fail after the first acknowledged chunk. A changed order must not
+	// alter the retried response for this request ID.
+	var original []byte
+	err := run(func(_ context.Context, _, _, _ string, payload []byte) error {
+		if original != nil {
+			return errors.New("lost broker")
+		}
+		original = bytes.Clone(payload)
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected partial publication failure")
+	}
+	orders[0].RemainingQuantityWH = 100
+	err = run(publisher)
 	if err != nil {
 		t.Fatalf("processRecoveryRequestWithDeps() error = %v", err)
 	}
@@ -287,6 +299,10 @@ func TestProcessRecoveryRequestSuccessfulSnapshot(t *testing.T) {
 		t.Fatalf("third message type = %T, want RecoverySnapshotComplete", published[2].message)
 	}
 
+	replayed, err := proto.Marshal(first)
+	if err != nil || !bytes.Equal(original, replayed) {
+		t.Fatal("snapshot changed on retry")
+	}
 	if len(first.GetOrders()) != 500 || len(second.GetOrders()) != 1 {
 		t.Fatalf("chunk sizes = %d and %d, want 500 and 1", len(first.GetOrders()), len(second.GetOrders()))
 	}

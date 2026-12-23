@@ -38,6 +38,7 @@ func testConfig() config.KafkaConfig {
 		OrderAcceptedTopic:    "order.accepted",
 		CancelRequestedTopic:  "order.cancel_requested",
 		OrderStateTopic:       "order.state",
+		TradeExecutedTopic:    "trade.executed",
 		StateConsumerGroup:    "order-service-updates-test",
 		RecoveryRequestTopic:  "order.recovery.requests",
 		RecoverySnapshotTopic: "order.recovery.snapshots",

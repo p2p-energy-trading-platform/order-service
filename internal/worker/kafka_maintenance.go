@@ -8,7 +8,7 @@ import (
 	"order-service/internal/store/postgres"
 )
 
-func MaintainKafkaState(ctx context.Context, logger *slog.Logger, orders *postgres.OrderRepository, outbox *postgres.OutboxRepository) {
+func MaintainKafkaState(ctx context.Context, logger *slog.Logger, orders *postgres.OrderRepository, outbox *postgres.OutboxRepository, recovery *postgres.RecoveryRepository) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -29,6 +29,13 @@ func MaintainKafkaState(ctx context.Context, logger *slog.Logger, orders *postgr
 			}
 
 			checkOrderAlerts(ctx, logger, orders)
+
+			cleanupCtx, stop := context.WithTimeout(ctx, dbTimeout)
+			err = recovery.PruneSnapshots(cleanupCtx)
+			stop()
+			if err != nil && ctx.Err() == nil {
+				logger.Error("prune recovery snapshots", "error", err)
+			}
 
 			pruneCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 			_, err = orders.PruneProcessedUpdates(pruneCtx, 10000)
@@ -56,6 +63,9 @@ func checkOrderAlerts(ctx context.Context, logger *slog.Logger, orders *postgres
 	}
 	if alerts.PendingCancellation {
 		logger.Warn("orders waiting at least 30 seconds for engine cancellation outcome")
+	}
+	if alerts.BillingOverdue {
+		logger.Warn("billing settlement or reservation release overdue by at least one minute")
 	}
 	if alerts.PastExpiry {
 		logger.Warn("non-terminal orders past their expiry deadline")

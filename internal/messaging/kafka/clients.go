@@ -46,11 +46,14 @@ func NewClients(cfg config.KafkaConfig) (*Clients, error) {
 		kgo.SeedBrokers(cfg.Brokers...),
 		kgo.ClientID(cfg.ClientID + "-state-consumer"),
 		kgo.ConsumerGroup(cfg.StateConsumerGroup),
-		kgo.ConsumeTopics(cfg.OrderStateTopic),
+		kgo.ConsumeTopics(cfg.OrderStateTopic, cfg.TradeExecutedTopic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),
 		kgo.BlockRebalanceOnPoll(),
 		kgo.FetchIsolationLevel(kgo.ReadCommitted()),
+		// Include commit/abort markers so the group can advance to the
+		// stable offset even when the engine pauses for recovery.
+		kgo.KeepControlRecords(),
 	}
 	stateOpts = append(stateOpts, securityOpts...)
 
@@ -65,6 +68,8 @@ func NewClients(cfg config.KafkaConfig) (*Clients, error) {
 		kgo.ClientID(cfg.ClientID + "-recovery-consumer"),
 		kgo.ConsumerGroup(cfg.RecoveryConsumerGroup),
 		kgo.ConsumeTopics(cfg.RecoveryRequestTopic),
+		kgo.BlockRebalanceOnPoll(),
+		kgo.RebalanceTimeout(150 * time.Second),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),
 	}
@@ -101,7 +106,7 @@ func (c *Clients) Close(ctx context.Context) error {
 		c.StateConsumer.CloseAllowingRebalance()
 	}
 	if c.RecoveryConsumer != nil {
-		c.RecoveryConsumer.Close()
+		c.RecoveryConsumer.CloseAllowingRebalance()
 	}
 	if c.Producer != nil {
 		c.Producer.Close()

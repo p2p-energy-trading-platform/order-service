@@ -10,17 +10,18 @@ import (
 )
 
 type Config struct {
-	ServiceName    string
-	ServiceEnv     string
-	LogLevel       string
-	PostgresURL    string
-	RedisAddress   string
-	GRPCAddress    string
-	HealthAddress  string
-	MetricsAddress string
-	AuthGRPCTarget string
-	IoTGRPCTarget  string
-	Kafka          KafkaConfig
+	ServiceName       string
+	ServiceEnv        string
+	LogLevel          string
+	PostgresURL       string
+	RedisAddress      string
+	GRPCAddress       string
+	HealthAddress     string
+	MetricsAddress    string
+	AuthGRPCTarget    string
+	IoTGRPCTarget     string
+	BillingGRPCTarget string
+	Kafka             KafkaConfig
 }
 
 type KafkaConfig struct {
@@ -29,6 +30,7 @@ type KafkaConfig struct {
 	OrderAcceptedTopic    string
 	CancelRequestedTopic  string
 	OrderStateTopic       string
+	TradeExecutedTopic    string
 	StateConsumerGroup    string
 	RecoveryRequestTopic  string
 	RecoverySnapshotTopic string
@@ -48,24 +50,25 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse KAFKA_TLS: %w", err)
 	}
-
 	cfg := &Config{
-		ServiceName:    getEnv("SERVICE_NAME", "order-service"),
-		ServiceEnv:     getEnv("SERVICE_ENV", "development"),
-		LogLevel:       getEnv("LOG_LEVEL", "info"),
-		PostgresURL:    getEnv("POSTGRES_URL", ""),
-		RedisAddress:   getEnv("REDIS_ADDRESS", "localhost:6379"),
-		GRPCAddress:    getEnv("GRPC_ADDRESS", ":50051"),
-		HealthAddress:  getEnv("HEALTH_ADDRESS", ":8080"),
-		MetricsAddress: getEnv("METRICS_ADDRESS", ":9090"),
-		AuthGRPCTarget: strings.TrimSpace(getEnv("AUTH_SERVICE_GRPC_TARGET", "auth-service:50051")),
-		IoTGRPCTarget:  strings.TrimSpace(getEnv("IOT_SERVICE_GRPC_TARGET", "iot-ingestion-dispatch:50051")),
+		ServiceName:       getEnv("SERVICE_NAME", "order-service"),
+		ServiceEnv:        getEnv("SERVICE_ENV", "development"),
+		LogLevel:          getEnv("LOG_LEVEL", "info"),
+		PostgresURL:       getEnv("POSTGRES_URL", ""),
+		RedisAddress:      getEnv("REDIS_ADDRESS", "localhost:6379"),
+		GRPCAddress:       getEnv("GRPC_ADDRESS", ":50051"),
+		HealthAddress:     getEnv("HEALTH_ADDRESS", ":8080"),
+		MetricsAddress:    getEnv("METRICS_ADDRESS", ":9090"),
+		AuthGRPCTarget:    strings.TrimSpace(getEnv("AUTH_SERVICE_GRPC_TARGET", "auth-service:50051")),
+		IoTGRPCTarget:     strings.TrimSpace(getEnv("IOT_SERVICE_GRPC_TARGET", "iot-ingestion-dispatch:50051")),
+		BillingGRPCTarget: strings.TrimSpace(getEnv("BILLING_SERVICE_GRPC_TARGET", "billing-wallet-service:50051")),
 		Kafka: KafkaConfig{
 			Brokers:               splitList(getEnv("KAFKA_BROKER", "localhost:9092")),
 			ClientID:              getEnv("KAFKA_CLIENT_ID", "order-service"),
 			OrderAcceptedTopic:    getEnv("KAFKA_ORDER_ACCEPTED_TOPIC", "order.accepted"),
 			CancelRequestedTopic:  getEnv("KAFKA_CANCEL_REQUESTED_TOPIC", "order.cancel_requested"),
 			OrderStateTopic:       getEnv("KAFKA_ORDER_STATE_TOPIC", "order.state"),
+			TradeExecutedTopic:    getEnv("KAFKA_TRADE_EXECUTED_TOPIC", "trade.executed"),
 			StateConsumerGroup:    getEnv("KAFKA_STATE_CONSUMER_GROUP", "order-service-updates"),
 			RecoveryRequestTopic:  getEnv("KAFKA_RECOVERY_REQUEST_TOPIC", "order.recovery.requests"),
 			RecoverySnapshotTopic: getEnv("KAFKA_RECOVERY_SNAPSHOT_TOPIC", "order.recovery.snapshots"),

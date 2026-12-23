@@ -13,6 +13,7 @@ import (
 )
 
 type stateStore interface {
+	RecordTrade(context.Context, domain.TradeExecution, postgres.UpdateRecord) (string, error)
 	ApplyEngineUpdate(context.Context, domain.EngineOrderUpdate, postgres.UpdateRecord) (string, error)
 	DeadLetterUpdate(context.Context, postgres.UpdateRecord, string, string, error) error
 }
@@ -22,7 +23,7 @@ type stateOffsets interface {
 	CommitRecords(context.Context, ...*kgo.Record) error
 }
 
-func ConsumeOrderState(ctx context.Context, logger *slog.Logger, orders *postgres.OrderRepository, consumer *kgo.Client) {
+func ConsumeEngineEvents(ctx context.Context, logger *slog.Logger, orders *postgres.OrderRepository, consumer *kgo.Client, tradeTopic string) {
 	for ctx.Err() == nil {
 		fetches := consumer.PollRecords(ctx, 1)
 		if ctx.Err() != nil || fetches.IsClientClosed() {
@@ -31,13 +32,13 @@ func ConsumeOrderState(ctx context.Context, logger *slog.Logger, orders *postgre
 		}
 		fetchErrors := fetches.Errors()
 		for _, f := range fetchErrors {
-			logger.Warn("fetch order state", "topic", f.Topic, "partition", f.Partition, "error", f.Err)
+			logger.Warn("fetch engine event", "topic", f.Topic, "partition", f.Partition, "error", f.Err)
 		}
 
 		records := fetches.Records()
 		retry := len(records) == 0 && len(fetchErrors) > 0
 		if len(records) > 0 {
-			retry = !consumeUpdate(ctx, logger, orders, consumer, records[0])
+			retry = !consumeUpdate(ctx, logger, orders, consumer, records[0], tradeTopic)
 		}
 		consumer.AllowRebalance()
 		if retry && !wait(ctx, time.Second) {
@@ -46,38 +47,60 @@ func ConsumeOrderState(ctx context.Context, logger *slog.Logger, orders *postgre
 	}
 }
 
-func consumeUpdate(ctx context.Context, logger *slog.Logger, orders stateStore, consumer stateOffsets, rec *kgo.Record) bool {
+func consumeUpdate(ctx context.Context, logger *slog.Logger, orders stateStore, consumer stateOffsets, rec *kgo.Record, tradeTopic string) bool {
+	// Control records advance offsets but contain no application protobuf.
+	if rec.Attrs.IsControl() {
+		return commitEngineRecord(ctx, logger, consumer, rec)
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
-	stage, err := persistUpdate(dbCtx, orders, rec)
+	stage, err := persistUpdate(dbCtx, orders, rec, tradeTopic)
 	cancel()
 	if ctx.Err() != nil {
 		return false
 	}
 	if err != nil {
-		logger.Error("persist order state update", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "error", err)
+		logger.Error("persist engine event", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "error", err)
 		// Poll advanced the local position. Rewind the failed record while
 		// rebalances are blocked, before polling or committing again.
-		consumer.SetOffsets(map[string]map[int32]kgo.EpochOffset{
-			rec.Topic: {rec.Partition: {Epoch: rec.LeaderEpoch, Offset: rec.Offset}},
-		})
+		rewindRecord(consumer, rec)
 		return false
 	}
 	if stage != "" {
-		logger.Error("order state update quarantined", "stage", stage, "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset)
+		logger.Error("engine event quarantined", "stage", stage, "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset)
 	}
 
+	return commitEngineRecord(ctx, logger, consumer, rec)
+}
+
+func rewindRecord(consumer stateOffsets, rec *kgo.Record) {
+	consumer.SetOffsets(map[string]map[int32]kgo.EpochOffset{
+		rec.Topic: {rec.Partition: {Epoch: rec.LeaderEpoch, Offset: rec.Offset}},
+	})
+}
+
+func commitEngineRecord(ctx context.Context, logger *slog.Logger, consumer stateOffsets, rec *kgo.Record) bool {
 	commitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := consumer.CommitRecords(commitCtx, rec); err != nil {
-		// PostgreSQL already committed. A later commit can cover this
-		// offset, or Kafka can redeliver it for deduplication.
-		logger.Warn("commit order state offset", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "error", err)
+		// This may be the final record before recovery. Retry even if no
+		// later event will arrive to advance the group's committed offset.
+		rewindRecord(consumer, rec)
+
+		logger.Warn("commit engine event offset", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "error", err)
+		return false
 	}
 	return true
 }
 
-func persistUpdate(ctx context.Context, orders stateStore, rec *kgo.Record) (string, error) {
+func persistUpdate(ctx context.Context, orders stateStore, rec *kgo.Record, tradeTopic string) (string, error) {
 	record := postgres.UpdateRecord{Topic: rec.Topic, Partition: rec.Partition, Offset: rec.Offset, Key: string(rec.Key), Payload: rec.Value}
+	if rec.Topic == tradeTopic {
+		trade, decodeErr := orderkafka.DecodeTradeExecuted(rec.Value)
+		if decodeErr != nil {
+			return decodeErr.Stage, orders.DeadLetterUpdate(ctx, record, decodeErr.EventID, decodeErr.Stage, decodeErr)
+		}
+		return orders.RecordTrade(ctx, trade, record)
+	}
 	update, decodeErr := orderkafka.DecodeOrderUpdated(rec.Value)
 	if decodeErr != nil {
 		return decodeErr.Stage, orders.DeadLetterUpdate(ctx, record, decodeErr.EventID, decodeErr.Stage, decodeErr)
