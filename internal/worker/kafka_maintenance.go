@@ -57,6 +57,9 @@ func checkOrderAlerts(ctx context.Context, logger *slog.Logger, orders *postgres
 	if alerts.PendingCancellation {
 		logger.Warn("orders waiting at least 30 seconds for engine cancellation outcome")
 	}
+	if alerts.BillingOverdue {
+		logger.Warn("billing settlement or reservation release overdue by at least one minute")
+	}
 	if alerts.PastExpiry {
 		logger.Warn("non-terminal orders past their expiry deadline")
 	}
