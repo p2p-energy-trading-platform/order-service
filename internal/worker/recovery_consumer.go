@@ -19,11 +19,13 @@ import (
 const (
 	recoveryRequestInterval  = 10 * time.Second
 	recoveryReadinessTimeout = 60 * time.Second
-	recoveryChunkSize        = 500
+	recoveryAttemptTimeout   = 110 * time.Second
 )
 
 type recoverySnapshotStore interface {
-	Snapshot(context.Context) ([]postgres.RecoveryOrder, error)
+	CachedSnapshot(context.Context, string) (*postgres.RecoverySnapshot, error)
+	Snapshot(context.Context, string, string, postgres.RecoveryEncoder) (*postgres.RecoverySnapshot, error)
+	Chunk(context.Context, string, uint32) ([]byte, error)
 }
 
 // ConsumeRecoveryRequests processes recovery requests sequentially.
@@ -44,95 +46,64 @@ func ConsumeRecoveryRequests(
 	for ctx.Err() == nil {
 		fetches := consumer.PollRecords(ctx, 1)
 		if ctx.Err() != nil || fetches.IsClientClosed() {
+			consumer.AllowRebalance()
 			return
 		}
-
-		for _, fetchErr := range fetches.Errors() {
-			logger.Warn(
-				"fetch recovery request",
-				"topic", fetchErr.Topic,
-				"partition", fetchErr.Partition,
-				"error", fetchErr.Err,
-			)
+		failures := fetches.Errors()
+		for _, f := range failures {
+			logger.Warn("fetch recovery request", "topic", f.Topic, "partition", f.Partition, "error", f.Err)
 		}
-
 		records := fetches.Records()
-		if len(records) == 0 {
-			if len(fetches.Errors()) > 0 && !wait(ctx, time.Second) {
-				return
+		retry := len(records) == 0 && len(failures) > 0
+		if len(records) > 0 {
+			record := records[0]
+			var req orderv1.RecoveryRequested
+			var err error
+			if proto.Unmarshal(record.Value, &req) != nil || req.GetRequestId() == "" {
+				logger.Error("invalid recovery request", "partition", record.Partition, "offset", record.Offset)
+			} else {
+				if remaining := recoveryRequestInterval - time.Since(lastStarted); remaining > 0 && !wait(ctx, remaining) {
+					consumer.AllowRebalance()
+					return
+				}
+				lastStarted = time.Now()
+				// Leave room for throttling, offset commit and group rejoin
+				// within the recovery client's 150-second rebalance timeout.
+				attempt, cancel := context.WithTimeout(ctx, recoveryAttemptTimeout)
+				err = processRecoveryRequest(attempt, logger, &req, stateConsumer, producer, store, snapshotTopic, stateTopic, stateGroup)
+				cancel()
 			}
-			continue
-		}
-
-		record := records[0]
-
-		var request orderv1.RecoveryRequested
-		if err := proto.Unmarshal(record.Value, &request); err != nil {
-			logger.Error(
-				"decode recovery request; skipping malformed record",
-				"topic", record.Topic,
-				"partition", record.Partition,
-				"offset", record.Offset,
-				"error", err,
-			)
-			commitRecoveryRequest(ctx, logger, consumer, record)
-			continue
-		}
-
-		if request.GetRequestId() == "" {
-			logger.Error(
-				"recovery request has an empty request_id; skipping",
-				"partition", record.Partition,
-				"offset", record.Offset,
-			)
-			commitRecoveryRequest(ctx, logger, consumer, record)
-			continue
-		}
-
-		if !lastStarted.IsZero() {
-			remaining := recoveryRequestInterval - time.Since(lastStarted)
-			if remaining > 0 && !wait(ctx, remaining) {
-				return
+			if ctx.Err() == nil {
+				err = finishRecoveryRecord(ctx, consumer, record, err)
+				if err != nil {
+					logger.Error("retry recovery request", "request_id", req.GetRequestId(), "offset", record.Offset, "error", err)
+					retry = true
+				}
 			}
 		}
-		if ctx.Err() != nil {
+		consumer.AllowRebalance()
+		if retry && !wait(ctx, time.Second) {
 			return
 		}
-
-		lastStarted = time.Now()
-
-		err := processRecoveryRequest(
-			ctx,
-			logger,
-			&request,
-			stateConsumer,
-			producer,
-			store,
-			snapshotTopic,
-			stateTopic,
-			stateGroup,
-		)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			logger.Error(
-				"process recovery request; request will be retried",
-				"request_id", request.GetRequestId(),
-				"error", err,
-			)
-			if !wait(ctx, time.Second) {
-				return
-			}
-			continue
-		}
-
-		commitRecoveryRequest(ctx, logger, consumer, record)
 	}
 }
 
+// Rewind before allowing a rebalance. A subsequent successful request must
+// never commit past one whose response could not be published.
+func finishRecoveryRecord(ctx context.Context, consumer stateOffsets, record *kgo.Record, err error) error {
+	if err == nil {
+		commitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		err = consumer.CommitRecords(commitCtx, record)
+	}
+	if err != nil {
+		rewindRecord(consumer, record)
+	}
+	return err
+}
+
 type recoveryReadinessCheck func(context.Context, *kgo.Client, string, string, time.Duration) error
-type recoveryMessagePublisher func(context.Context, string, string, string, proto.Message) error
+type recoveryMessagePublisher func(context.Context, string, string, string, []byte) error
 
 func processRecoveryRequest(
 	ctx context.Context,
@@ -148,7 +119,7 @@ func processRecoveryRequest(
 	return processRecoveryRequestWithDeps(
 		ctx, logger, request, stateConsumer, store, snapshotTopic,
 		stateTopic, stateGroup, WaitForOrderStateCaughtUp,
-		func(ctx context.Context, topic, requestID, messageType string, message proto.Message) error {
+		func(ctx context.Context, topic, requestID, messageType string, message []byte) error {
 			return publishRecoveryMessage(ctx, producer, topic, requestID, messageType, message)
 		},
 	)
@@ -168,176 +139,88 @@ func processRecoveryRequestWithDeps(
 ) error {
 	requestID := request.GetRequestId()
 
-	readinessErr := readinessCheck(
-		ctx,
-		stateConsumer,
-		stateTopic,
-		stateGroup,
-		recoveryReadinessTimeout,
-	)
-	if readinessErr != nil {
+	unavailable := func(reason orderv1.RecoveryUnavailableReason, detail string, cause error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-
-		reason := orderv1.RecoveryUnavailableReason_RECOVERY_UNAVAILABLE_REASON_INTERNAL
-		if errors.Is(readinessErr, ErrOrderStateLag) {
-			reason = orderv1.RecoveryUnavailableReason_RECOVERY_UNAVAILABLE_REASON_UPDATES_LAG
-		}
-
-		if err := publishRecoveryUnavailableWith(
-			ctx, publisher, snapshotTopic, requestID, reason, readinessErr.Error(),
-		); err != nil {
-			return fmt.Errorf("publish recovery readiness failure: %w", err)
-		}
-		return nil
+		logger.Warn("recovery unavailable", "request_id", requestID, "error", cause)
+		return publishRecoveryProto(ctx, publisher, snapshotTopic, requestID, "recovery.unavailable", &orderv1.RecoveryUnavailable{
+			RequestId: requestID, Reason: reason, Detail: detail,
+		})
 	}
 
 	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
-	orders, snapshotErr := store.Snapshot(dbCtx)
+	snapshot, err := store.CachedSnapshot(dbCtx, requestID)
 	cancel()
-
-	if snapshotErr != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	if err == nil && snapshot == nil {
+		err = readinessCheck(ctx, stateConsumer, stateTopic, stateGroup, recoveryReadinessTimeout)
+		if errors.Is(err, ErrOrderStateLag) {
+			return unavailable(orderv1.RecoveryUnavailableReason_RECOVERY_UNAVAILABLE_REASON_UPDATES_LAG, "Order updates are behind", err)
 		}
-
-		reason := orderv1.RecoveryUnavailableReason_RECOVERY_UNAVAILABLE_REASON_DATABASE_UNAVAILABLE
-		if errors.Is(snapshotErr, postgres.ErrRecoveryUnreconciledOrders) ||
-			errors.Is(snapshotErr, postgres.ErrRecoveryPendingDeadLetters) {
-			reason = orderv1.RecoveryUnavailableReason_RECOVERY_UNAVAILABLE_REASON_UNRECONCILED_ORDERS
+		if err != nil {
+			return unavailable(orderv1.RecoveryUnavailableReason_RECOVERY_UNAVAILABLE_REASON_INTERNAL, "Cannot verify order update progress", err)
 		}
-
-		if err := publishRecoveryUnavailableWith(
-			ctx, publisher, snapshotTopic, requestID, reason, snapshotErr.Error(),
-		); err != nil {
-			return fmt.Errorf("publish recovery snapshot failure: %w", err)
+		buildCtx, stop := context.WithTimeout(ctx, 30*time.Second)
+		snapshot, err = store.Snapshot(buildCtx, requestID, stateTopic, func(index uint32, orders []postgres.RecoveryOrder) ([]byte, error) {
+			return encodeRecoveryChunk(requestID, index, orders)
+		})
+		stop()
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, postgres.ErrRecoveryUnreconciledOrders), errors.Is(err, postgres.ErrRecoveryPendingDeadLetters):
+			return unavailable(orderv1.RecoveryUnavailableReason_RECOVERY_UNAVAILABLE_REASON_UNRECONCILED_ORDERS, "Order updates require reconciliation", err)
+		case errors.Is(err, postgres.ErrRecoveryEncoding):
+			return unavailable(orderv1.RecoveryUnavailableReason_RECOVERY_UNAVAILABLE_REASON_INTERNAL, "Cannot encode recovery orders", err)
+		default:
+			return unavailable(orderv1.RecoveryUnavailableReason_RECOVERY_UNAVAILABLE_REASON_DATABASE_UNAVAILABLE, "Recovery storage unavailable", err)
 		}
-		return nil
 	}
 
-	recoveredOrders := make([]*orderv1.RecoveredOrder, 0, len(orders))
+	// No database transaction stays open while Kafka acknowledges a chunk.
+	for index := uint32(0); index < snapshot.ChunkCount; index++ {
+		readCtx, stop := context.WithTimeout(ctx, dbTimeout)
+		payload, err := store.Chunk(readCtx, requestID, index)
+		stop()
+		if err != nil {
+			return fmt.Errorf("read recovery chunk %d: %w", index, err)
+		}
+		if err = publisher(ctx, snapshotTopic, requestID, "recovery.snapshot_chunk", payload); err != nil {
+			return fmt.Errorf("publish recovery chunk %d: %w", index, err)
+		}
+	}
+	complete := &orderv1.RecoverySnapshotComplete{
+		RequestId: requestID, ChunkCount: snapshot.ChunkCount, OrderCount: snapshot.OrderCount, SnapshotAt: timestamppb.New(snapshot.At),
+	}
+	if err = publishRecoveryProto(ctx, publisher, snapshotTopic, requestID, "recovery.snapshot_complete", complete); err != nil {
+		return fmt.Errorf("publish recovery completion: %w", err)
+	}
+	logger.Info("published recovery snapshot", "request_id", requestID, "order_count", snapshot.OrderCount, "chunk_count", snapshot.ChunkCount)
+	return nil
+}
+
+func encodeRecoveryChunk(id string, index uint32, orders []postgres.RecoveryOrder) ([]byte, error) {
+	chunk := &orderv1.RecoverySnapshotChunk{RequestId: id, ChunkIndex: index, Orders: make([]*orderv1.RecoveredOrder, 0, len(orders))}
 	for _, order := range orders {
 		recovered, err := orderkafka.ToRecoveredOrder(order)
 		if err != nil {
-			if publishErr := publishRecoveryUnavailableWith(
-				ctx,
-				publisher,
-				snapshotTopic,
-				requestID,
-				orderv1.RecoveryUnavailableReason_RECOVERY_UNAVAILABLE_REASON_INTERNAL,
-				err.Error(),
-			); publishErr != nil {
-				return fmt.Errorf("publish invalid snapshot response: %w", publishErr)
-			}
-			return nil
+			return nil, err
 		}
-		recoveredOrders = append(recoveredOrders, recovered)
+		chunk.Orders = append(chunk.Orders, recovered)
 	}
-
-	chunks := buildRecoveryChunks(requestID, recoveredOrders)
-	for _, chunk := range chunks {
-		if err := publisher(
-			ctx, snapshotTopic, requestID, "recovery.snapshot_chunk", chunk,
-		); err != nil {
-			return fmt.Errorf("publish recovery chunk %d: %w", chunk.GetChunkIndex(), err)
-		}
-	}
-
-	complete := &orderv1.RecoverySnapshotComplete{
-		RequestId:  requestID,
-		ChunkCount: uint32(len(chunks)),
-		OrderCount: uint64(len(recoveredOrders)),
-		SnapshotAt: timestamppb.Now(),
-	}
-	if err := publisher(
-		ctx, snapshotTopic, requestID, "recovery.snapshot_complete", complete,
-	); err != nil {
-		return fmt.Errorf("publish recovery completion: %w", err)
-	}
-
-	logger.Info(
-		"published recovery snapshot",
-		"request_id", requestID,
-		"order_count", len(recoveredOrders),
-		"chunk_count", len(chunks),
-	)
-
-	return nil
+	return proto.Marshal(chunk)
 }
 
-func publishRecoveryUnavailableWith(
-	ctx context.Context,
-	publisher recoveryMessagePublisher,
-	topic string,
-	requestID string,
-	reason orderv1.RecoveryUnavailableReason,
-	detail string,
-) error {
-	message := &orderv1.RecoveryUnavailable{
-		RequestId: requestID,
-		Reason:    reason,
-		Detail:    detail,
-	}
-	return publisher(ctx, topic, requestID, "recovery.unavailable", message)
-}
-
-func publishRecoveryMessage(
-	ctx context.Context,
-	producer *kgo.Client,
-	topic string,
-	requestID string,
-	messageType string,
-	message proto.Message,
-) error {
+func publishRecoveryProto(ctx context.Context, publisher recoveryMessagePublisher, topic, id, kind string, message proto.Message) error {
 	payload, err := proto.Marshal(message)
 	if err != nil {
-		return fmt.Errorf("marshal %s: %w", messageType, err)
+		return err
 	}
-
-	record := recoveryRecord(topic, requestID, messageType, payload)
-
-	results := producer.ProduceSync(ctx, record)
-	if len(results) != 1 {
-		return fmt.Errorf("publish %s returned %d results, expected 1", messageType, len(results))
-	}
-	if results[0].Err != nil {
-		return fmt.Errorf("publish %s: %w", messageType, results[0].Err)
-	}
-	return nil
+	return publisher(ctx, topic, id, kind, payload)
 }
 
-func commitRecoveryRequest(
-	ctx context.Context,
-	logger *slog.Logger,
-	consumer *kgo.Client,
-	record *kgo.Record,
-) {
-	commitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	if err := consumer.CommitRecords(commitCtx, record); err != nil {
-		logger.Warn(
-			"commit recovery request offset",
-			"partition", record.Partition,
-			"offset", record.Offset,
-			"error", err,
-		)
-	}
-}
-
-// buildRecoveryChunks splits a snapshot into ordered chunks of at most 500 orders.
-func buildRecoveryChunks(requestID string, orders []*orderv1.RecoveredOrder) []*orderv1.RecoverySnapshotChunk {
-	chunks := make([]*orderv1.RecoverySnapshotChunk, 0, (len(orders)+recoveryChunkSize-1)/recoveryChunkSize)
-	for start := 0; start < len(orders); start += recoveryChunkSize {
-		end := min(start+recoveryChunkSize, len(orders))
-		chunks = append(chunks, &orderv1.RecoverySnapshotChunk{
-			RequestId:  requestID,
-			ChunkIndex: uint32(len(chunks)),
-			Orders:     orders[start:end],
-		})
-	}
-	return chunks
+func publishRecoveryMessage(ctx context.Context, producer *kgo.Client, topic, id, kind string, payload []byte) error {
+	return producer.ProduceSync(ctx, recoveryRecord(topic, id, kind, payload)).FirstErr()
 }
 
 // recoveryRecord constructs a Kafka record independently of broker delivery.
