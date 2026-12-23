@@ -187,6 +187,11 @@ func persistEngineUpdate(ctx context.Context, tx pgx.Tx, order domain.Order, pre
 	if err != nil {
 		return err
 	}
+	if order.Side == domain.SideBuy && order.Status.IsTerminal() {
+		_, err = tx.Exec(ctx, `UPDATE order_management_data.billing_reservations
+			SET release_after = NOW() WHERE order_id = $1 AND confirmed AND released_at IS NULL`, order.ID)
+		return err
+	}
 	if quantity := order.UnusedSellEnergy(); quantity > 0 {
 		return releaseEnergy(ctx, tx, order.ID, quantity)
 	}
