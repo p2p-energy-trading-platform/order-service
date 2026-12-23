@@ -46,7 +46,7 @@ func NewClients(cfg config.KafkaConfig) (*Clients, error) {
 		kgo.SeedBrokers(cfg.Brokers...),
 		kgo.ClientID(cfg.ClientID + "-state-consumer"),
 		kgo.ConsumerGroup(cfg.StateConsumerGroup),
-		kgo.ConsumeTopics(cfg.OrderStateTopic),
+		kgo.ConsumeTopics(cfg.OrderStateTopic, cfg.TradeExecutedTopic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),
 		kgo.BlockRebalanceOnPoll(),
