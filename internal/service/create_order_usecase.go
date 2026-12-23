@@ -86,10 +86,6 @@ func (useCase *CreateOrderUseCase) Create(ctx context.Context, userID string, re
 	}
 
 	newOrder := domain.NewPendingOrder(userID, request, participant, useCase.now().UTC())
-	// DO-LATER: For new BUY orders, call billingv1.OrderBillingServiceClient.ReserveCredits
-	// with UserId, newOrder.ID.String() as OrderId, OrderType, QtyWh,
-	// MaxPricePerKwh (the order price), and ExpiresAt. Coordinate reservation
-	// with persistence and retries before making the order publishable.
 	created, replayed, err := useCase.orders.Create(ctx, newOrder)
 	if err != nil {
 		return CreateOrderResult{}, mapStoreError(err)
@@ -109,6 +105,10 @@ func mapStoreError(err error) error {
 	case errors.Is(err, domain.ErrOrderNotFound),
 		errors.Is(err, domain.ErrOrderNotCancellable),
 		errors.Is(err, domain.ErrIdempotencyConflict),
+		errors.Is(err, domain.ErrOrderSlotExpired),
+		errors.Is(err, domain.ErrInsufficientFunds),
+		errors.Is(err, domain.ErrWalletFrozen),
+		errors.Is(err, domain.ErrBillingUnavailable),
 		errors.Is(err, domain.ErrEnergyInsufficient),
 		errors.Is(err, domain.ErrEnergyAllocationConflict):
 		return err
