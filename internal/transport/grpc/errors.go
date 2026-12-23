@@ -44,9 +44,12 @@ var domainErrors = []errorMapping{
 	{domain.ErrMeterOffline, codes.FailedPrecondition, domain.ReasonMeterOffline, ""},
 	{domain.ErrReadingStale, codes.FailedPrecondition, domain.ReasonReadingStale, ""},
 	{domain.ErrEnergyInsufficient, codes.FailedPrecondition, domain.ReasonEnergyInsufficient, ""},
+	{domain.ErrInsufficientFunds, codes.FailedPrecondition, domain.ReasonInsufficientFunds, "insufficient available funds"},
+	{domain.ErrWalletFrozen, codes.FailedPrecondition, domain.ReasonWalletFrozen, "wallet is frozen"},
 
 	{domain.ErrIoTUnavailable, codes.Unavailable, domain.ReasonIoTUnavailable, "iot service unavailable"},
 	{domain.ErrAuthUnavailable, codes.Unavailable, domain.ReasonAuthUnavailable, "auth service unavailable"},
+	{domain.ErrBillingUnavailable, codes.Unavailable, domain.ReasonBillingUnavailable, "billing service unavailable"},
 
 	{domain.ErrInternal, codes.Internal, domain.ReasonInternalError, "Internal Server Error"},
 }
