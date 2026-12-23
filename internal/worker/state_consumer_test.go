@@ -11,6 +11,7 @@ import (
 	orderv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/order/v1"
 	tradev1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/trade/v1"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -140,5 +141,26 @@ func TestConsumeTradePersistsExecutionBeforeCommit(t *testing.T) {
 	}}
 	if !consumeUpdate(t.Context(), slog.Default(), store, offsets, rec, "trades") || !committed {
 		t.Fatal("trade offset not committed")
+	}
+}
+
+func TestTransactionMarkerAdvancesRecoveryWithoutDatabaseWrite(t *testing.T) {
+	// Decode a real control batch with franz-go, as RecordAttrs is opaque.
+	for _, marker := range []byte{0, 1} { // abort, commit
+		rec := kmsg.Record{Key: []byte{0, 0, 0, marker}, Value: make([]byte, 6)}
+		rec.Length = int32(len(rec.AppendTo(nil)) - 1)
+		batch := kmsg.RecordBatch{Magic: 2, Attributes: 0x30, FirstOffset: 101, NumRecords: 1, Records: rec.AppendTo(nil)}
+		batch.Length = int32(len(batch.AppendTo(nil)) - 12)
+		partition, _ := kgo.ProcessFetchPartition(kgo.ProcessFetchPartitionOpts{
+			Topic: "order.state", KeepControlRecords: true, IsolationLevel: kgo.ReadCommitted(), DisableCRCValidation: true,
+		}, &kmsg.FetchResponseTopicPartition{RecordBatches: batch.AppendTo(nil), LastStableOffset: 102}, nil, nil)
+		if len(partition.Records) != 1 || !partition.Records[0].Attrs.IsControl() {
+			t.Fatalf("expected control record: %v", partition.Err)
+		}
+		var committed int64
+		offsets := &stateOffsetsStub{commit: func(r *kgo.Record) error { committed = r.Offset + 1; return nil }}
+		if !consumeUpdate(t.Context(), slog.Default(), nil, offsets, partition.Records[0], "trade.executed") || !partitionOffsetsCaughtUp(committed, partition.LastStableOffset) {
+			t.Fatalf("marker %d left group behind at %d", marker, committed)
+		}
 	}
 }

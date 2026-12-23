@@ -48,6 +48,10 @@ func ConsumeEngineEvents(ctx context.Context, logger *slog.Logger, orders *postg
 }
 
 func consumeUpdate(ctx context.Context, logger *slog.Logger, orders stateStore, consumer stateOffsets, rec *kgo.Record, tradeTopic string) bool {
+	// Control records advance offsets but contain no application protobuf.
+	if rec.Attrs.IsControl() {
+		return commitEngineRecord(ctx, logger, consumer, rec)
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	stage, err := persistUpdate(dbCtx, orders, rec, tradeTopic)
 	cancel()
@@ -58,21 +62,32 @@ func consumeUpdate(ctx context.Context, logger *slog.Logger, orders stateStore, 
 		logger.Error("persist engine event", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "error", err)
 		// Poll advanced the local position. Rewind the failed record while
 		// rebalances are blocked, before polling or committing again.
-		consumer.SetOffsets(map[string]map[int32]kgo.EpochOffset{
-			rec.Topic: {rec.Partition: {Epoch: rec.LeaderEpoch, Offset: rec.Offset}},
-		})
+		rewindRecord(consumer, rec)
 		return false
 	}
 	if stage != "" {
 		logger.Error("engine event quarantined", "stage", stage, "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset)
 	}
 
+	return commitEngineRecord(ctx, logger, consumer, rec)
+}
+
+func rewindRecord(consumer stateOffsets, rec *kgo.Record) {
+	consumer.SetOffsets(map[string]map[int32]kgo.EpochOffset{
+		rec.Topic: {rec.Partition: {Epoch: rec.LeaderEpoch, Offset: rec.Offset}},
+	})
+}
+
+func commitEngineRecord(ctx context.Context, logger *slog.Logger, consumer stateOffsets, rec *kgo.Record) bool {
 	commitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := consumer.CommitRecords(commitCtx, rec); err != nil {
-		// PostgreSQL already committed. A later commit can cover this
-		// offset, or Kafka can redeliver it for deduplication.
+		// This may be the final record before recovery. Retry even if no
+		// later event will arrive to advance the group's committed offset.
+		rewindRecord(consumer, rec)
+
 		logger.Warn("commit engine event offset", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "error", err)
+		return false
 	}
 	return true
 }
