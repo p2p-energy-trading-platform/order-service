@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	authv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/auth/v1"
+	billingv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/billing/v1"
 	iotv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/iot/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -17,6 +18,7 @@ import (
 	"order-service/internal/config"
 	orderkafka "order-service/internal/messaging/kafka"
 	"order-service/internal/provider/auth"
+	"order-service/internal/provider/billing"
 	"order-service/internal/provider/iot"
 	"order-service/internal/service"
 	"order-service/internal/store/postgres"
@@ -34,6 +36,7 @@ type App struct {
 	healthServer *http.Server
 	authConn     *grpc.ClientConn
 	iotConn      *grpc.ClientConn
+	billingConn  *grpc.ClientConn
 	orders       *postgres.OrderRepository
 	outbox       *postgres.OutboxRepository
 	stopWorkers  context.CancelFunc
@@ -50,7 +53,14 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 		_ = authConn.Close()
 		return nil, fmt.Errorf("initialize IoT client: %w", err)
 	}
-	orders := postgres.NewOrderRepository(dbPool, orderkafka.OrderCommandEncoder{}, cfg.Kafka.OrderAcceptedTopic, cfg.Kafka.CancelRequestedTopic)
+	billingConn, err := grpc.NewClient(cfg.BillingGRPCTarget, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		_ = authConn.Close()
+		_ = iotConn.Close()
+		return nil, fmt.Errorf("initialize Billing client: %w", err)
+	}
+	buyerCredits := billing.New(billingv1.NewOrderBillingServiceClient(billingConn))
+	orders := postgres.NewOrderRepository(dbPool, orderkafka.OrderCommandEncoder{}, cfg.Kafka.OrderAcceptedTopic, cfg.Kafka.CancelRequestedTopic, buyerCredits)
 	createOrder := service.NewCreateOrderUseCase(
 		auth.New(authv1.NewAuthServiceClient(authConn)),
 		iot.New(iotv1.NewIotServiceClient(iotConn)),
@@ -81,6 +91,7 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 		healthServer: healthServer,
 		authConn:     authConn,
 		iotConn:      iotConn,
+		billingConn:  billingConn,
 		orders:       orders,
 		outbox:       postgres.NewOutboxRepository(dbPool),
 	}, nil
@@ -106,7 +117,10 @@ func (a *App) Start(ctx context.Context) error {
 	var workers sync.WaitGroup
 	workers.Go(func() { monitorLedger(workerCtx, a.logger, a.orders) })
 	workers.Go(func() { worker.RelayOutbox(workerCtx, a.logger, a.outbox, a.kafkaClients.Producer) })
-	workers.Go(func() { worker.ConsumeOrderState(workerCtx, a.logger, a.orders, a.kafkaClients.StateConsumer) })
+	workers.Go(func() {
+		worker.ConsumeEngineEvents(workerCtx, a.logger, a.orders, a.kafkaClients.StateConsumer, a.cfg.Kafka.TradeExecutedTopic)
+	})
+	workers.Go(func() { worker.ProcessBilling(workerCtx, a.logger, a.orders) })
 	workers.Go(func() { worker.MaintainKafkaState(workerCtx, a.logger, a.orders, a.outbox) })
 	go func() {
 		workers.Wait()
@@ -133,9 +147,6 @@ func (a *App) Stop(ctx context.Context) {
 	// Graceful stop for gRPC
 	a.grpcServer.SetReady(false)
 	a.grpcServer.Stop()
-	if err := errors.Join(a.authConn.Close(), a.iotConn.Close()); err != nil {
-		a.logger.Error("Error closing upstream gRPC clients", "error", err)
-	}
 
 	// Shutdown health check server
 	if err := a.healthServer.Shutdown(ctx); err != nil {
@@ -148,6 +159,19 @@ func (a *App) Stop(ctx context.Context) {
 		case <-ctx.Done():
 		}
 	}
+
+	if err := a.authConn.Close(); err != nil {
+		a.logger.Error("Error closing Auth gRPC client", "error", err)
+	}
+
+	if err := a.iotConn.Close(); err != nil {
+		a.logger.Error("Error closing IoT gRPC client", "error", err)
+	}
+
+	if err := a.billingConn.Close(); err != nil {
+		a.logger.Error("Error closing Billing gRPC client", "error", err)
+	}
+
 	if err := a.kafkaClients.Close(ctx); err != nil {
 		a.logger.Error("Error shutting down Kafka clients", "error", err)
 	}
