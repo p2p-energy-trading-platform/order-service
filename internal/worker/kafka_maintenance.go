@@ -8,7 +8,7 @@ import (
 	"order-service/internal/store/postgres"
 )
 
-func MaintainKafkaState(ctx context.Context, logger *slog.Logger, orders *postgres.OrderRepository, outbox *postgres.OutboxRepository) {
+func MaintainKafkaState(ctx context.Context, logger *slog.Logger, orders *postgres.OrderRepository, outbox *postgres.OutboxRepository, recovery *postgres.RecoveryRepository) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -29,6 +29,13 @@ func MaintainKafkaState(ctx context.Context, logger *slog.Logger, orders *postgr
 			}
 
 			checkOrderAlerts(ctx, logger, orders)
+
+			cleanupCtx, stop := context.WithTimeout(ctx, dbTimeout)
+			err = recovery.PruneSnapshots(cleanupCtx)
+			stop()
+			if err != nil && ctx.Err() == nil {
+				logger.Error("prune recovery snapshots", "error", err)
+			}
 
 			pruneCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 			_, err = orders.PruneProcessedUpdates(pruneCtx, 10000)
