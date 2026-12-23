@@ -137,7 +137,7 @@ func (a *App) Start(ctx context.Context) error {
 			a.cfg.Kafka.StateConsumerGroup,
 		)
 	})
-	workers.Go(func() { worker.MaintainKafkaState(workerCtx, a.logger, a.orders, a.outbox) })
+	workers.Go(func() { worker.MaintainKafkaState(workerCtx, a.logger, a.orders, a.outbox, a.recoveryOrders) })
 	go func() {
 		workers.Wait()
 		close(a.workersDone)
