@@ -58,7 +58,7 @@ func Load() (*Config, error) {
 		RedisAddress:      getEnv("REDIS_ADDRESS", "localhost:6379"),
 		GRPCAddress:       getEnv("GRPC_ADDRESS", ":50051"),
 		HealthAddress:     getEnv("HEALTH_ADDRESS", ":8080"),
-		MetricsAddress:    getEnv("METRICS_ADDRESS", ":9090"),
+		MetricsAddress:    getEnv("METRICS_ADDRESS", "127.0.0.1:9464"),
 		AuthGRPCTarget:    strings.TrimSpace(getEnv("AUTH_SERVICE_GRPC_TARGET", "auth-service:50051")),
 		IoTGRPCTarget:     strings.TrimSpace(getEnv("IOT_SERVICE_GRPC_TARGET", "iot-ingestion-dispatch:50051")),
 		BillingGRPCTarget: strings.TrimSpace(getEnv("BILLING_SERVICE_GRPC_TARGET", "billing-wallet-service:50051")),
