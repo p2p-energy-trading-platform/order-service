@@ -20,46 +20,63 @@ type UpdateRecord struct {
 	Payload   []byte
 }
 
+// UpdateOutcome describes what one committed engine update did.
+type UpdateOutcome struct {
+	Stage   string        // dead letter stage, if quarantined
+	Applied domain.Status // new status, if the order changed
+	Ignored string        // duplicate, stale or echo
+	Flagged bool          // the order was newly marked needs_reconciliation
+}
+
 // ApplyEngineUpdate commits the order, history, and SELL release together.
 // A nonempty stage identifies a committed dead letter. The consumer can
 // acknowledge the record only after this method returns without error.
-func (r *OrderRepository) ApplyEngineUpdate(ctx context.Context, update domain.EngineOrderUpdate, record UpdateRecord) (stage string, err error) {
+func (r *OrderRepository) ApplyEngineUpdate(ctx context.Context, update domain.EngineOrderUpdate, record UpdateRecord) (string, error) {
+	outcome, err := r.ApplyEngineUpdateOutcome(ctx, update, record)
+	return outcome.Stage, err
+}
+
+// ApplyEngineUpdateOutcome is ApplyEngineUpdate with details for metrics.
+func (r *OrderRepository) ApplyEngineUpdateOutcome(ctx context.Context, update domain.EngineOrderUpdate, record UpdateRecord) (outcome UpdateOutcome, err error) {
 	for range maxTransactionAttempts {
-		stage, err = r.applyEngineUpdateOnce(ctx, update, record)
+		outcome, err = r.applyEngineUpdateOnce(ctx, update, record)
 		err = mapError(err)
 		if !errors.Is(err, domain.ErrRetryableContention) {
 			break
 		}
 	}
-	return stage, err
+	return outcome, err
 }
 
-func (r *OrderRepository) applyEngineUpdateOnce(ctx context.Context, update domain.EngineOrderUpdate, record UpdateRecord) (string, error) {
+func (r *OrderRepository) applyEngineUpdateOnce(ctx context.Context, update domain.EngineOrderUpdate, record UpdateRecord) (UpdateOutcome, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return "", err
+		return UpdateOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
-	stage, err := applyEngineUpdate(ctx, tx, update, record)
+	outcome, err := applyEngineUpdate(ctx, tx, update, record)
 	if err != nil {
-		return "", err
+		return UpdateOutcome{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", err
+		return UpdateOutcome{}, err
 	}
-	return stage, nil
+	return outcome, nil
 }
 
-func applyEngineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrderUpdate, record UpdateRecord) (string, error) {
+func applyEngineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrderUpdate, record UpdateRecord) (UpdateOutcome, error) {
 	if err := update.Validate(); err != nil {
 		return quarantineUpdate(ctx, tx, update, record, "VALIDATE", err.Error(), false)
 	}
 	inserted, err := tx.Exec(ctx, `
 		INSERT INTO order_management_data.processed_events (event_id, source_topic)
 		VALUES ($1, $2) ON CONFLICT (event_id) DO NOTHING`, update.EventID, record.Topic)
-	if err != nil || inserted.RowsAffected() == 0 {
-		return "", err
+	if err != nil {
+		return UpdateOutcome{}, err
+	}
+	if inserted.RowsAffected() == 0 {
+		return UpdateOutcome{Ignored: "duplicate"}, nil
 	}
 
 	order, err := scanOrder(tx.QueryRow(ctx, selectOrder+` WHERE order_id = $1 FOR UPDATE`, update.OrderID))
@@ -67,7 +84,7 @@ func applyEngineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrder
 		return quarantineUpdate(ctx, tx, update, record, "UNKNOWN_ORDER", "order does not exist", false)
 	}
 	if err != nil {
-		return "", err
+		return UpdateOutcome{}, err
 	}
 	if update.UserID.String() != order.UserID {
 		return quarantineUpdate(ctx, tx, update, record, "VALIDATE", "engine user does not match order owner", false)
@@ -81,7 +98,7 @@ func applyEngineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrder
 
 	seq := int64(update.Sequence)
 	if seq < order.MESequence {
-		return "", nil
+		return UpdateOutcome{Ignored: "stale"}, nil
 	}
 	if seq == order.MESequence {
 		statusMatches := update.Status == order.Status
@@ -89,7 +106,7 @@ func applyEngineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrder
 			statusMatches = update.Status == domain.StatusOpen || update.Status == domain.StatusPartiallyFilled
 		}
 		if statusMatches && update.RemainingWH == order.RemainingQuantityWH {
-			return "", nil
+			return UpdateOutcome{Ignored: "echo"}, nil
 		}
 		return quarantineUpdate(ctx, tx, update, record, "APPLY", "engine sequence reused with different state", true)
 	}
@@ -103,23 +120,27 @@ func applyEngineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrder
 	}
 	if nextStatus == order.Status && update.RemainingWH == order.RemainingQuantityWH {
 		_, err := tx.Exec(ctx, `UPDATE order_management_data.orders SET me_seq = $2 WHERE order_id = $1`, order.ID, seq)
-		return "", err
+		return UpdateOutcome{Ignored: "echo"}, err
 	}
 
 	previous := order.Status
 	order.Status = nextStatus
 	order.RemainingQuantityWH = update.RemainingWH
-	return "", persistEngineUpdate(ctx, tx, order, previous, update)
+	return UpdateOutcome{Applied: nextStatus}, persistEngineUpdate(ctx, tx, order, previous, update)
 }
 
-func quarantineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrderUpdate, record UpdateRecord, stage, message string, flagOrder bool) (string, error) {
+func quarantineUpdate(ctx context.Context, tx pgx.Tx, update domain.EngineOrderUpdate, record UpdateRecord, stage, message string, flagOrder bool) (UpdateOutcome, error) {
+	outcome := UpdateOutcome{Stage: stage}
 	if flagOrder {
-		if _, err := tx.Exec(ctx, `
-			UPDATE order_management_data.orders SET needs_reconciliation = TRUE WHERE order_id = $1`, update.OrderID); err != nil {
-			return "", err
+		result, err := tx.Exec(ctx, `
+			UPDATE order_management_data.orders SET needs_reconciliation = TRUE
+			WHERE order_id = $1 AND needs_reconciliation = FALSE`, update.OrderID)
+		if err != nil {
+			return UpdateOutcome{}, err
 		}
+		outcome.Flagged = result.RowsAffected() == 1
 	}
-	return stage, insertUpdateDeadLetter(ctx, tx, record, update.EventID.String(), stage, message)
+	return outcome, insertUpdateDeadLetter(ctx, tx, record, update.EventID.String(), stage, message)
 }
 
 func (r *OrderRepository) DeadLetterUpdate(ctx context.Context, record UpdateRecord, eventID, stage string, cause error) error {

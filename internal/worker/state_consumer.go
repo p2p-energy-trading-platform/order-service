@@ -23,7 +23,7 @@ type stateOffsets interface {
 	CommitRecords(context.Context, ...*kgo.Record) error
 }
 
-func ConsumeEngineEvents(ctx context.Context, logger *slog.Logger, orders *postgres.OrderRepository, consumer *kgo.Client, tradeTopic string) {
+func ConsumeEngineEvents(ctx context.Context, logger *slog.Logger, orders stateStore, consumer *kgo.Client, tradeTopic string) {
 	for ctx.Err() == nil {
 		fetches := consumer.PollRecords(ctx, 1)
 		if ctx.Err() != nil || fetches.IsClientClosed() {

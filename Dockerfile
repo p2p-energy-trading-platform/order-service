@@ -35,7 +35,11 @@ COPY --from=builder /out/migrate /migrate
 
 EXPOSE 50051
 EXPOSE 8080
-EXPOSE 9090
+EXPOSE 9464
+
+# Inside a container, Prometheus connects over the Docker network, so loopback
+# would not work. Do not publish this port to the host.
+ENV METRICS_ADDRESS=:9464
 
 USER nonroot:nonroot
 

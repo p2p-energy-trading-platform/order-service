@@ -17,6 +17,7 @@ import (
 
 	"order-service/internal/config"
 	orderkafka "order-service/internal/messaging/kafka"
+	"order-service/internal/observability"
 	"order-service/internal/provider/auth"
 	"order-service/internal/provider/billing"
 	"order-service/internal/provider/iot"
@@ -34,6 +35,8 @@ type App struct {
 	kafkaClients   *orderkafka.Clients
 	grpcServer     *transportgrpc.Server
 	healthServer   *http.Server
+	metrics        *observability.Metrics
+	metricsServer  *observability.MetricsServer
 	authConn       *grpc.ClientConn
 	iotConn        *grpc.ClientConn
 	billingConn    *grpc.ClientConn
@@ -45,11 +48,14 @@ type App struct {
 }
 
 func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaClients *orderkafka.Clients) (*App, error) {
-	authConn, err := grpc.NewClient(cfg.AuthGRPCTarget, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	metrics := observability.NewMetrics()
+	authConn, err := grpc.NewClient(cfg.AuthGRPCTarget, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(transportgrpc.AuthClientMetrics(metrics)))
 	if err != nil {
 		return nil, fmt.Errorf("initialize Auth client: %w", err)
 	}
-	iotConn, err := grpc.NewClient(cfg.IoTGRPCTarget, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	iotConn, err := grpc.NewClient(cfg.IoTGRPCTarget, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(transportgrpc.IoTClientMetrics(metrics)))
 	if err != nil {
 		_ = authConn.Close()
 		return nil, fmt.Errorf("initialize IoT client: %w", err)
@@ -70,7 +76,7 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 	)
 	grpcServer := transportgrpc.New(cfg.GRPCAddress, logger, transportgrpc.Services{
 		Order: grpcservices.NewOrderHandler(createOrder, service.NewOrderQueries(orders), service.NewCancelOrderUseCase(orders)),
-	})
+	}, transportgrpc.UnaryServerMetrics(metrics))
 
 	// Setup basic HTTP health check server
 	mux := http.NewServeMux()
@@ -91,6 +97,8 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 		kafkaClients:   kafkaClients,
 		grpcServer:     grpcServer,
 		healthServer:   healthServer,
+		metrics:        metrics,
+		metricsServer:  observability.NewMetricsServer(cfg.MetricsAddress, metrics.Handler()),
 		authConn:       authConn,
 		iotConn:        iotConn,
 		billingConn:    billingConn,
@@ -107,6 +115,18 @@ func (a *App) Start(ctx context.Context) error {
 		return err
 	}
 
+	metricsLis, err := a.metricsServer.Listen()
+	if err != nil {
+		_ = grpcLis.Close()
+		return err
+	}
+	go func() {
+		a.logger.Info("Starting metrics server", "addr", a.cfg.MetricsAddress)
+		if err := a.metricsServer.Serve(metricsLis); err != nil {
+			a.logger.Error("Metrics server stopped with error", "error", err)
+		}
+	}()
+
 	go func() {
 		if err := a.grpcServer.Serve(grpcLis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			a.logger.Error("gRPC server stopped with error", "error", err)
@@ -118,10 +138,10 @@ func (a *App) Start(ctx context.Context) error {
 	a.stopWorkers = cancel
 	a.workersDone = make(chan struct{})
 	var workers sync.WaitGroup
-	workers.Go(func() { monitorLedger(workerCtx, a.logger, a.orders) })
+	workers.Go(func() { monitorLedger(workerCtx, a.logger, a.orders, a.metrics) })
 	workers.Go(func() { worker.RelayOutbox(workerCtx, a.logger, a.outbox, a.kafkaClients.Producer) })
 	workers.Go(func() {
-		worker.ConsumeEngineEvents(workerCtx, a.logger, a.orders, a.kafkaClients.StateConsumer, a.cfg.Kafka.TradeExecutedTopic)
+		worker.ConsumeEngineEvents(workerCtx, a.logger, worker.NewObservedStore(a.orders, a.metrics), a.kafkaClients.StateConsumer, a.cfg.Kafka.TradeExecutedTopic)
 	})
 	workers.Go(func() { worker.ProcessBilling(workerCtx, a.logger, a.orders) })
 	workers.Go(func() {
@@ -138,6 +158,7 @@ func (a *App) Start(ctx context.Context) error {
 		)
 	})
 	workers.Go(func() { worker.MaintainKafkaState(workerCtx, a.logger, a.orders, a.outbox, a.recoveryOrders) })
+	workers.Go(func() { worker.SampleMetrics(workerCtx, a.logger, a.orders, a.metrics) })
 	go func() {
 		workers.Wait()
 		close(a.workersDone)
@@ -167,6 +188,10 @@ func (a *App) Stop(ctx context.Context) {
 	// Shutdown health check server
 	if err := a.healthServer.Shutdown(ctx); err != nil {
 		a.logger.Error("Error shutting down health server", "error", err)
+	}
+
+	if err := a.metricsServer.Shutdown(ctx); err != nil {
+		a.logger.Error("Error shutting down metrics server", "error", err)
 	}
 
 	if a.workersDone != nil {

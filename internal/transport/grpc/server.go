@@ -26,14 +26,15 @@ type Server struct {
 	logger  *slog.Logger
 }
 
-func New(address string, logger *slog.Logger, services Services) *Server {
+// Interceptors passed in run first, so they also see recovered panics.
+func New(address string, logger *slog.Logger, services Services, interceptors ...grpc.UnaryServerInterceptor) *Server {
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(4<<20),
 		grpc.MaxSendMsgSize(4<<20),
-		grpc.ChainUnaryInterceptor(
+		grpc.ChainUnaryInterceptor(append(interceptors,
 			UnaryServerRecovery(logger),
 			UnaryServerLogger(logger),
-		),
+		)...),
 	)
 
 	healthServer := health.NewServer()
