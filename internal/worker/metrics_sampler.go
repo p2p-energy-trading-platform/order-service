@@ -9,7 +9,7 @@ import (
 	"order-service/internal/store/postgres"
 )
 
-const metricsSampleInterval = 15 * time.Second
+const metricsSampleInterval = time.Minute
 
 // SampleMetrics refreshes the database backed gauges. A failed sample keeps the
 // previous values; the sample timestamp shows that they are stale.
@@ -30,10 +30,6 @@ func sampleOnce(ctx context.Context, logger *slog.Logger, orders *postgres.Order
 	queryCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	stats, err := orders.StateStats(queryCtx)
 	cancel()
-	var drift int64
-	if err == nil {
-		drift, err = orders.CountLedgerDrift(ctx)
-	}
 	if err != nil {
 		if ctx.Err() == nil {
 			logger.Warn("sample order metrics", "error", err)
@@ -46,7 +42,6 @@ func sampleOnce(ctx context.Context, logger *slog.Logger, orders *postgres.Order
 		OutboxOldest:          seconds(stats.OutboxOldestSeconds),
 		PendingOldest:         seconds(stats.PendingOldestSeconds),
 		PastExpiryOpen:        stats.PastExpiryOpen,
-		LedgerDrift:           drift,
 		DeadLettersPending:    stats.DeadLettersPending,
 		ReconciliationPending: stats.ReconciliationPending,
 	})
