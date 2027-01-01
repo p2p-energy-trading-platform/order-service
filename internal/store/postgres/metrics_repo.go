@@ -1,12 +1,6 @@
 package postgres
 
-import (
-	"context"
-	"time"
-)
-
-// maxDriftRows bounds the ledger drift check done for metrics.
-const maxDriftRows = 1000
+import "context"
 
 type StateStats struct {
 	OutboxUnpublished     int64
@@ -42,12 +36,4 @@ func (r *OrderRepository) StateStats(ctx context.Context) (StateStats, error) {
 		&s.OutboxUnpublished, &s.OutboxOldestSeconds, &s.PendingOldestSeconds,
 		&s.PastExpiryOpen, &s.DeadLettersPending, &s.ReconciliationPending)
 	return s, mapError(err)
-}
-
-// CountLedgerDrift returns how many SELL energy slots do not match, up to a limit.
-func (r *OrderRepository) CountLedgerDrift(ctx context.Context) (int64, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	drift, err := r.FindLedgerDrift(ctx, maxDriftRows)
-	return int64(len(drift)), err
 }
