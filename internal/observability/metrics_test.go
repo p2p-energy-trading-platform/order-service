@@ -31,8 +31,9 @@ func TestMetricsExposeDocumentedSignals(t *testing.T) {
 	m.ObserveReconciliationFlagged()
 	m.SetState(StateSnapshot{
 		OutboxUnpublished: 3, OutboxOldest: 45 * time.Second, PendingOldest: 31 * time.Second,
-		PastExpiryOpen: 2, LedgerDrift: 1, DeadLettersPending: 4, ReconciliationPending: 5,
+		PastExpiryOpen: 2, DeadLettersPending: 4, ReconciliationPending: 5,
 	})
+	m.SetLedgerDrift(1)
 
 	out := scrape(t, m)
 	for _, want := range []string{
