@@ -138,7 +138,7 @@ func (a *App) Start(ctx context.Context) error {
 	a.stopWorkers = cancel
 	a.workersDone = make(chan struct{})
 	var workers sync.WaitGroup
-	workers.Go(func() { monitorLedger(workerCtx, a.logger, a.orders) })
+	workers.Go(func() { monitorLedger(workerCtx, a.logger, a.orders, a.metrics) })
 	workers.Go(func() { worker.RelayOutbox(workerCtx, a.logger, a.outbox, a.kafkaClients.Producer) })
 	workers.Go(func() {
 		worker.ConsumeEngineEvents(workerCtx, a.logger, worker.NewObservedStore(a.orders, a.metrics), a.kafkaClients.StateConsumer, a.cfg.Kafka.TradeExecutedTopic)
