@@ -11,6 +11,7 @@ services:
       REDIS_ADDRESS: redis:6379
       AUTH_SERVICE_GRPC_TARGET: auth-service:50051
       IOT_SERVICE_GRPC_TARGET: iot-ingestion-dispatch:50051
+      METRICS_ADDRESS: ":9464"
     depends_on:
       redis:
         condition: service_healthy
