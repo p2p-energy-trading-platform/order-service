@@ -47,7 +47,6 @@ type StateSnapshot struct {
 	OutboxOldest          time.Duration
 	PendingOldest         time.Duration
 	PastExpiryOpen        int64
-	LedgerDrift           int64
 	DeadLettersPending    int64
 	ReconciliationPending int64
 }
@@ -161,13 +160,15 @@ func (m *Metrics) ObserveDeadLetter(stage string) { m.deadLetters.WithLabelValue
 
 func (m *Metrics) ObserveReconciliationFlagged() { m.reconciliation.Inc() }
 
+// SetLedgerDrift records the result of the latest ledger consistency check.
+func (m *Metrics) SetLedgerDrift(slots int) { m.ledgerDrift.Set(float64(slots)) }
+
 // SetState updates the gauges from one database sample.
 func (m *Metrics) SetState(s StateSnapshot) {
 	m.outboxUnpublished.Set(float64(s.OutboxUnpublished))
 	m.outboxOldest.Set(s.OutboxOldest.Seconds())
 	m.pendingAge.Set(s.PendingOldest.Seconds())
 	m.pastExpiryOpen.Set(float64(s.PastExpiryOpen))
-	m.ledgerDrift.Set(float64(s.LedgerDrift))
 	m.deadLettersPending.Set(float64(s.DeadLettersPending))
 	m.reconciliationPending.Set(float64(s.ReconciliationPending))
 	m.lastSample.SetToCurrentTime()
