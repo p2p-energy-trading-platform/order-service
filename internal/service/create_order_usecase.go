@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,10 +47,18 @@ func NewCreateOrderUseCase(accounts AccountChecker, participants ParticipantReso
 	}
 }
 
-func (useCase *CreateOrderUseCase) Create(ctx context.Context, userID string, request domain.CreateOrderRequest) (CreateOrderResult, error) {
+func (useCase *CreateOrderUseCase) Create(ctx context.Context, userID string, request domain.CreateOrderRequest) (result CreateOrderResult, err error) {
 	if _, err := uuid.Parse(userID); err != nil {
 		return CreateOrderResult{}, domain.ErrUnauthenticated
 	}
+
+	logger := slog.With("user_id", userID, "request_id", request.CommandMetadata.RequestID)
+	stage := "validation"
+	defer func() {
+		if err != nil {
+			logger.WarnContext(ctx, "order stage failed", "stage", stage, "error", err)
+		}
+	}()
 
 	canTrade, err := useCase.accounts.CanTrade(ctx, userID)
 	if err != nil {
@@ -74,6 +83,7 @@ func (useCase *CreateOrderUseCase) Create(ctx context.Context, userID string, re
 		return CreateOrderResult{}, mapStoreError(err)
 	}
 	if existing != nil {
+		logger.InfoContext(ctx, "order already saved", "stage", "persistence", "order_id", existing.ID.String())
 		return replayResult(*existing, fingerprint)
 	}
 
@@ -85,11 +95,15 @@ func (useCase *CreateOrderUseCase) Create(ctx context.Context, userID string, re
 		return CreateOrderResult{}, domain.NewValidationError("grid_id", "IoT house has no grid")
 	}
 
+	logger.InfoContext(ctx, "order validated", "stage", stage)
+	stage = "persistence"
+
 	newOrder := domain.NewPendingOrder(userID, request, participant, useCase.now().UTC())
 	created, replayed, err := useCase.orders.Create(ctx, newOrder)
 	if err != nil {
 		return CreateOrderResult{}, mapStoreError(err)
 	}
+	logger.InfoContext(ctx, "order saved", "stage", stage, "order_id", created.ID.String(), "replayed", replayed)
 	return CreateOrderResult{Order: created, Replayed: replayed}, nil
 }
 
