@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"log/slog"
 
 	"order-service/internal/domain"
 	"order-service/internal/observability"
@@ -26,18 +27,27 @@ func NewObservedStore(store outcomeStore, metrics *observability.Metrics) *Obser
 }
 
 func (s *ObservedStore) ApplyEngineUpdate(ctx context.Context, update domain.EngineOrderUpdate, record postgres.UpdateRecord) (string, error) {
+	logger := slog.With("order_id", update.OrderID.String(), "user_id", update.UserID.String(),
+		"event_id", update.EventID.String(), "me_seq", update.Sequence,
+		"engine_status", string(update.Status), "reason", update.Reason)
+	logger.InfoContext(ctx, "engine update received", "stage", "engine_acknowledgement")
+
 	result, err := s.store.ApplyEngineUpdateOutcome(ctx, update, record)
 	if err != nil {
+		logger.ErrorContext(ctx, "engine update not applied", "stage", "status_application", "error", err)
 		return result.Stage, err
 	}
 	if result.Applied != "" {
 		s.metrics.ObserveUpdateApplied(string(result.Applied))
+		logger.InfoContext(ctx, "order status applied", "stage", "status_application", "status", string(result.Applied))
 	}
 	if result.Ignored != "" {
 		s.metrics.ObserveUpdateIgnored(result.Ignored)
+		logger.InfoContext(ctx, "engine update ignored", "stage", "status_application", "ignored_because", result.Ignored)
 	}
 	if result.Stage != "" {
 		s.metrics.ObserveDeadLetter(result.Stage)
+		logger.WarnContext(ctx, "engine update quarantined", "stage", "status_application", "dead_letter_stage", result.Stage)
 	}
 	if result.Flagged {
 		s.metrics.ObserveReconciliationFlagged()
