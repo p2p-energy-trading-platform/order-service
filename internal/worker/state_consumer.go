@@ -6,9 +6,12 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"order-service/internal/domain"
 	orderkafka "order-service/internal/messaging/kafka"
+	"order-service/internal/observability"
 	"order-service/internal/store/postgres"
 )
 
@@ -52,6 +55,11 @@ func consumeUpdate(ctx context.Context, logger *slog.Logger, orders stateStore, 
 	if rec.Attrs.IsControl() {
 		return commitEngineRecord(ctx, logger, consumer, rec)
 	}
+	// Continue the engine's trace when the message carries one. The logs can
+	// always be joined by order_id.
+	ctx, span := observability.StartSpan(observability.ContextWithTraceparent(ctx, recordHeader(rec, "traceparent")),
+		"order.engine_event", trace.SpanKindConsumer)
+	defer span.End()
 	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	stage, err := persistUpdate(dbCtx, orders, rec, tradeTopic)
 	cancel()
@@ -59,17 +67,27 @@ func consumeUpdate(ctx context.Context, logger *slog.Logger, orders stateStore, 
 		return false
 	}
 	if err != nil {
-		logger.Error("persist engine event", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "error", err)
+		span.SetStatus(codes.Error, "persist failed")
+		logger.ErrorContext(ctx, "persist engine event", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "error", err)
 		// Poll advanced the local position. Rewind the failed record while
 		// rebalances are blocked, before polling or committing again.
 		rewindRecord(consumer, rec)
 		return false
 	}
 	if stage != "" {
-		logger.Error("engine event quarantined", "stage", stage, "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset)
+		logger.ErrorContext(ctx, "engine event quarantined", "stage", stage, "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset)
 	}
 
 	return commitEngineRecord(ctx, logger, consumer, rec)
+}
+
+func recordHeader(rec *kgo.Record, key string) string {
+	for _, header := range rec.Headers {
+		if header.Key == key {
+			return string(header.Value)
+		}
+	}
+	return ""
 }
 
 func rewindRecord(consumer stateOffsets, rec *kgo.Record) {

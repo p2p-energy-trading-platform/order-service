@@ -7,7 +7,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
+	"order-service/internal/observability"
 	"order-service/internal/store/postgres"
 )
 
@@ -42,13 +45,27 @@ func RelayOutbox(ctx context.Context, logger *slog.Logger, store *postgres.Outbo
 	}
 }
 
+// publication is one outbox event being published, with its span.
+type publication struct {
+	ctx   context.Context
+	span  trace.Span
+	event postgres.OutboxEvent
+}
+
 func publishBatch(ctx context.Context, logger *slog.Logger, store *postgres.OutboxRepository, producer *kgo.Client, token string, events []postgres.OutboxEvent) {
 	records := make([]*kgo.Record, 0, len(events))
-	byRecord := make(map[*kgo.Record]postgres.OutboxEvent, len(events))
+	byRecord := make(map[*kgo.Record]publication, len(events))
 	for _, event := range events {
+		// Continue the trace of the request that saved the command.
+		spanCtx, span := observability.StartSpan(observability.ContextWithTraceparent(ctx, event.Traceparent),
+			"order.outbox_publish", trace.SpanKindProducer)
+		defer span.End()
+		if traceparent := observability.Traceparent(spanCtx); traceparent != "" {
+			event.Traceparent = traceparent
+		}
 		record := outboxRecord(event)
 		records = append(records, record)
-		byRecord[record] = event
+		byRecord[record] = publication{ctx: spanCtx, span: span, event: event}
 	}
 	results := producer.ProduceSync(ctx, records...)
 	if ctx.Err() != nil {
@@ -58,20 +75,25 @@ func publishBatch(ctx context.Context, logger *slog.Logger, store *postgres.Outb
 	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
 	for _, result := range results {
-		event := byRecord[result.Record]
+		published := byRecord[result.Record]
+		event := published.event
+		eventLogger := logger.With("stage", "outbox_publication", "order_id", event.Key,
+			"event_id", event.EventID, "request_id", event.RequestID, "topic", event.Topic)
 		var updated bool
 		var err error
 		if result.Err == nil {
+			eventLogger.InfoContext(published.ctx, "order command published", "message_type", event.MessageType)
 			updated, err = store.MarkPublished(dbCtx, event.ID, token)
 		} else {
+			published.span.SetStatus(codes.Error, "publish failed")
 			delay := outboxBackoff(event.Attempts)
 			updated, err = store.Retry(dbCtx, event.ID, token, delay, result.Err)
-			logger.Warn("order command publish failed", "event_id", event.EventID, "topic", event.Topic, "retry_in", delay, "error", result.Err)
+			eventLogger.WarnContext(published.ctx, "order command publish failed", "retry_in", delay, "error", result.Err)
 		}
 		if err != nil {
-			logger.Error("record order outbox result", "event_id", event.EventID, "error", err)
+			eventLogger.ErrorContext(published.ctx, "record order outbox result", "error", err)
 		} else if !updated {
-			logger.Warn("order outbox lease changed before result was recorded", "event_id", event.EventID)
+			eventLogger.WarnContext(published.ctx, "order outbox lease changed before result was recorded")
 		}
 	}
 }

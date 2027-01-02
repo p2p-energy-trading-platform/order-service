@@ -27,6 +27,12 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	shutdownTracing, err := observability.SetupTracing(ctx, cfg.ServiceName, cfg.ServiceEnv)
+	if err != nil {
+		logger.Error("Failed to initialize tracing", "error", err)
+		os.Exit(1)
+	}
+
 	// Connect to PostgreSQL
 	dbPool, err := postgres.NewPool(ctx, cfg.PostgresURL)
 	if err != nil {
@@ -61,5 +67,9 @@ func main() {
 	// Block until signal and gracefully shut down
 	app.WaitForShutdown(logger, func(shutdownCtx context.Context) {
 		application.Stop(shutdownCtx)
+		// Flush the remaining spans after all work has stopped.
+		if err := shutdownTracing(shutdownCtx); err != nil {
+			logger.Warn("Error shutting down tracing", "error", err)
+		}
 	})
 }
