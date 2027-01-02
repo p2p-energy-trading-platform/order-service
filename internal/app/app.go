@@ -50,12 +50,12 @@ type App struct {
 func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaClients *orderkafka.Clients) (*App, error) {
 	metrics := observability.NewMetrics()
 	authConn, err := grpc.NewClient(cfg.AuthGRPCTarget, grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithChainUnaryInterceptor(transportgrpc.AuthClientMetrics(metrics)))
+		grpc.WithChainUnaryInterceptor(transportgrpc.UnaryClientTracing(), transportgrpc.AuthClientMetrics(metrics)))
 	if err != nil {
 		return nil, fmt.Errorf("initialize Auth client: %w", err)
 	}
 	iotConn, err := grpc.NewClient(cfg.IoTGRPCTarget, grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithChainUnaryInterceptor(transportgrpc.IoTClientMetrics(metrics)))
+		grpc.WithChainUnaryInterceptor(transportgrpc.UnaryClientTracing(), transportgrpc.IoTClientMetrics(metrics)))
 	if err != nil {
 		_ = authConn.Close()
 		return nil, fmt.Errorf("initialize IoT client: %w", err)
@@ -76,7 +76,7 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, kafkaCli
 	)
 	grpcServer := transportgrpc.New(cfg.GRPCAddress, logger, transportgrpc.Services{
 		Order: grpcservices.NewOrderHandler(createOrder, service.NewOrderQueries(orders), service.NewCancelOrderUseCase(orders)),
-	}, transportgrpc.UnaryServerMetrics(metrics))
+	}, transportgrpc.UnaryServerTracing(), transportgrpc.UnaryServerMetrics(metrics))
 
 	// Setup basic HTTP health check server
 	mux := http.NewServeMux()
